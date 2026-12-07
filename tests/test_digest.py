@@ -1,16 +1,17 @@
 """The Digest from the outside: ``rz-flow --digest`` on seeded storage.
 
 Storage is an InMemoryStorage seeded with Published events, the Calendar's per-day
-endpoint and the Bot API are mocked with respx, the AI filter is mocked, and "today"
-is injected. Tests assert what a reader or the admin would
+endpoint and the Bot API are mocked with respx, the AI filter is mocked, and the
+clock (Warsaw time) is injected. Tests assert what a reader or the admin would
 notice: which chat got which message, and what storage says afterwards.
 """
 
 import json
 from collections.abc import Awaitable, Iterator
-from datetime import date
+from datetime import UTC, date, datetime, time
 from typing import Protocol
 from unittest.mock import AsyncMock, MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -19,6 +20,7 @@ import respx
 import rz_flow.main as main_mod
 from rz_flow.ai import GeminiQuotaExhaustedError, GeminiUnavailableError
 from rz_flow.config import Settings
+from rz_flow.digest import is_last_attempt
 from rz_flow.flow_config import DigestConfig, FlowConfig, PipelineConfig, SourceConfig
 from rz_flow.models import (
     AIDecision,
@@ -46,6 +48,11 @@ _WEDNESDAY = date(2026, 10, 28)
 _FRIDAY = date(2026, 10, 30)
 _SATURDAY = date(2026, 10, 31)
 _SUNDAY = date(2026, 11, 1)
+
+_WARSAW = ZoneInfo("Europe/Warsaw")
+# The two Friday attempts (08:23 and 11:23 UTC) in Warsaw winter time
+_FIRST_ATTEMPT = time(9, 23)
+_LAST_ATTEMPT = time(12, 23)
 
 
 def _settings(**overrides: object) -> Settings:
@@ -146,6 +153,7 @@ class RunDigest(Protocol):
         self,
         today: date,
         *,
+        at: time = ...,
         dry_run: bool = False,
         staging: bool = False,
         settings: Settings | None = None,
@@ -192,6 +200,7 @@ def run_digest(
     async def _run(
         today: date,
         *,
+        at: time = _LAST_ATTEMPT,
         dry_run: bool = False,
         staging: bool = False,
         settings: Settings | None = None,
@@ -201,7 +210,10 @@ def run_digest(
         monkeypatch.setattr(main_mod, "load_flow_config", lambda: _flow_config(calendar=calendar))
         monkeypatch.setattr(main_mod, "create_storage", lambda **kw: storage)
         return await main_mod._async_main(
-            digest=True, dry_run=dry_run, staging=staging, today=today
+            digest=True,
+            dry_run=dry_run,
+            staging=staging,
+            now=datetime.combine(today, at, tzinfo=_WARSAW),
         )
 
     return _run
@@ -681,6 +693,96 @@ class TestCalendar:
         assert type(failure).__name__ in alert
         assert "лише з подіями з новин" in alert
 
+    async def test_ai_unavailable_before_noon_on_friday_holds_the_whole_digest_back(
+        self,
+        run_digest: RunDigest,
+        storage: InMemoryStorage,
+        bot_api: FakeBotApi,
+        router: respx.MockRouter,
+        judge: AsyncMock,
+    ) -> None:
+        await _three_saturday_events(storage)
+        _mock_calendar(router, (801, "Koncert", "2026-10-30"))
+        judge.side_effect = GeminiUnavailableError("503 high demand")
+
+        code = await run_digest(_FRIDAY, at=_FIRST_ATTEMPT, calendar=True)
+
+        assert code == 0
+        assert judge.await_count == 1
+        assert bot_api.posts == [_ADMIN]
+        assert await storage.get_digest(_FRIDAY) is None
+        alert = bot_api.texts[_ADMIN][0]
+        assert "відкладено" in alert
+        assert "GeminiUnavailableError" in alert
+
+    async def test_a_digest_held_back_goes_out_with_the_calendar_at_the_last_attempt(
+        self,
+        run_digest: RunDigest,
+        storage: InMemoryStorage,
+        bot_api: FakeBotApi,
+        router: respx.MockRouter,
+        judge: AsyncMock,
+    ) -> None:
+        await _three_saturday_events(storage)
+        _mock_calendar(router, (801, "Koncert", "2026-10-30"))
+        judge.side_effect = [GeminiUnavailableError("503"), [_verdict(801, "Концерт")]]
+
+        await run_digest(_FRIDAY, at=_FIRST_ATTEMPT, calendar=True)
+        code = await run_digest(_FRIDAY, at=_LAST_ATTEMPT, calendar=True)
+
+        assert code == 0
+        assert judge.await_count == 2
+        assert bot_api.posts == [_ADMIN, _EVENTS]
+        text = bot_api.texts[_EVENTS][0]
+        assert text.count("<a href=") == 4
+        assert "Концерт" in text
+        record = await storage.get_digest(_FRIDAY)
+        assert record is not None
+        assert record.status == DigestStatus.PUBLISHED
+
+    async def test_ai_unavailable_at_the_last_attempt_yields_a_news_only_digest(
+        self,
+        run_digest: RunDigest,
+        storage: InMemoryStorage,
+        bot_api: FakeBotApi,
+        router: respx.MockRouter,
+        judge: AsyncMock,
+    ) -> None:
+        await _three_saturday_events(storage)
+        _mock_calendar(router, (801, "Koncert", "2026-10-30"))
+        judge.side_effect = GeminiUnavailableError("503")
+
+        code = await run_digest(_FRIDAY, at=_LAST_ATTEMPT, calendar=True)
+
+        assert code == 0
+        assert sorted(bot_api.posts) == sorted([_EVENTS, _ADMIN])
+        assert bot_api.texts[_EVENTS][0].count("<a href=") == 3
+        assert "лише з подіями з новин" in bot_api.texts[_ADMIN][0]
+
+    @pytest.mark.parametrize(
+        "failure",
+        [GeminiQuotaExhaustedError("daily quota"), ValueError("Empty Gemini response")],
+        ids=["quota-exhausted", "bad-answer"],
+    )
+    async def test_other_ai_failures_before_noon_do_not_hold_the_digest_back(
+        self,
+        run_digest: RunDigest,
+        storage: InMemoryStorage,
+        bot_api: FakeBotApi,
+        router: respx.MockRouter,
+        judge: AsyncMock,
+        failure: Exception,
+    ) -> None:
+        await _three_saturday_events(storage)
+        _mock_calendar(router, (801, "Koncert", "2026-10-30"))
+        judge.side_effect = failure
+
+        code = await run_digest(_FRIDAY, at=_FIRST_ATTEMPT, calendar=True)
+
+        assert code == 0
+        assert sorted(bot_api.posts) == sorted([_EVENTS, _ADMIN])
+        assert "лише з подіями з новин" in bot_api.texts[_ADMIN][0]
+
     async def test_calendar_failure_yields_a_news_only_digest_and_an_alert(
         self,
         run_digest: RunDigest,
@@ -692,7 +794,7 @@ class TestCalendar:
         await _three_saturday_events(storage)
         router.get(_CALENDAR_URL).mock(return_value=httpx.Response(500))
 
-        code = await run_digest(_WEDNESDAY, calendar=True)
+        code = await run_digest(_FRIDAY, at=_FIRST_ATTEMPT, calendar=True)
 
         assert code == 0
         assert judge.await_count == 0
@@ -777,3 +879,26 @@ class TestCalendar:
         assert bot_api.posts == [_ADMIN]
         assert "Концерт" in bot_api.texts[_ADMIN][0]
         assert await storage.get_digest(_FRIDAY) is None
+
+
+class TestLastAttempt:
+    """The Friday triggers fire at 08:23 and 11:23 UTC whatever Warsaw's offset."""
+
+    @pytest.mark.parametrize(
+        ("now", "last"),
+        [
+            (datetime(2026, 12, 4, 8, 23, tzinfo=UTC), False),  # winter, 09:23 Warsaw
+            (datetime(2026, 12, 4, 11, 23, tzinfo=UTC), True),  # winter, 12:23 Warsaw
+            (datetime(2026, 7, 3, 8, 23, tzinfo=UTC), False),  # summer, 10:23 Warsaw
+            (datetime(2026, 7, 3, 11, 23, tzinfo=UTC), True),  # summer, 13:23 Warsaw
+            (datetime(2026, 12, 4, 10, 59, tzinfo=UTC), False),  # 11:59 Warsaw
+            (datetime(2026, 12, 4, 11, 0, tzinfo=UTC), True),  # 12:00 Warsaw
+            (datetime(2026, 12, 4, 16, 5, tzinfo=UTC), True),  # late GitHub backup
+            (datetime(2026, 12, 3, 8, 23, tzinfo=UTC), True),  # Thursday: none still to come
+            (datetime(2026, 12, 5, 8, 23, tzinfo=UTC), True),  # Saturday: likewise
+        ],
+    )
+    def test_only_friday_before_noon_in_warsaw_awaits_another_attempt(
+        self, now: datetime, last: bool
+    ) -> None:
+        assert is_last_attempt(now) is last

@@ -150,8 +150,8 @@ def _classify_gemini_error(exc: Exception) -> Exception:
 # Upper bound on a single backoff wait, so one hostile Retry-After cannot stall the run.
 _MAX_RETRY_WAIT_S = 60.0
 
-# google-genai 3.x caps tenacity below 9.2, which renamed initial to multiplier (same
-# meaning, old name deprecated). Switch back to multiplier once that cap is lifted.
+# google-genai 3.x caps tenacity below 9.2; 9.2 renamed initial to multiplier (same
+# meaning, initial deprecated from 9.2). Switch to multiplier once that cap is lifted.
 _base_wait = wait_exponential_jitter(initial=5, max=_MAX_RETRY_WAIT_S, jitter=2)
 
 
@@ -437,7 +437,13 @@ class GeminiAIFilter:
         min_score: float = 7.0,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
-        self._client = genai.Client(api_key=api_key)
+        # Any retry_options turns off the SDK's own re-send after a dropped aiohttp
+        # connection (google-genai 3.x), and attempts=1 makes a single attempt: every
+        # request costs daily quota, so only _gemini_retry may repeat one.
+        self._client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1)),
+        )
         self._now = now
         self._model = model
         self._system_prompt = _build_system_prompt(min_score)

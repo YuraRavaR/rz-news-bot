@@ -1087,7 +1087,7 @@ dev = [
 requires-dist = [
     { name = "beautifulsoup4", specifier = ">=4.13" },
     { name = "brotli", specifier = ">=1.2.0" },
-    { name = "google-genai", specifier = ">=1.10" },
+    { name = "google-genai", specifier = ">=3.7" },
     { name = "h2", specifier = ">=4.3.0" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "libsql-client", specifier = ">=0.3" },

@@ -13,6 +13,7 @@ from concurrent.futures import Future
 from datetime import UTC, date, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import pytest
 from google.genai import errors as genai_errors
 from google.genai import types
@@ -773,3 +774,23 @@ class TestJudgeCalendar:
         same_as = item["properties"]["same_as"]
         assert (same_as["type"], same_as["nullable"]) == ("string", True)
         assert set(item["required"]) == {"id", "ua_title", "is_interesting"}
+
+
+class TestSdkRetries:
+    """Every Gemini request costs daily quota (ADR 0002), so only our own tenacity
+    retries may repeat one; the SDK must never re-send on its own."""
+
+    async def test_connection_drop_is_not_resent_by_the_sdk(self) -> None:
+        # A real client (no network): the aiohttp transport drops the connection,
+        # which may happen after Gemini has already counted the request.
+        ai = GeminiAIFilter(api_key="fake-key")
+        sent = AsyncMock(side_effect=aiohttp.ServerDisconnectedError())
+
+        with (
+            patch.object(aiohttp.ClientSession, "request", sent),
+            patch("google.genai._api_client.asyncio.sleep", AsyncMock()),
+            pytest.raises(aiohttp.ServerDisconnectedError),
+        ):
+            await ai.evaluate(_make_article())
+
+        assert sent.await_count == 1

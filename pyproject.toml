@@ -3,7 +3,7 @@ name = "rz-flow"
 version = "0.1.0"
 description = "Automated Telegram channel about events in Rzeszów, Poland"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.13"
 dependencies = [
     "httpx>=0.28",
     "beautifulsoup4>=4.13",

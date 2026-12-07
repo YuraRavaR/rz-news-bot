@@ -382,6 +382,23 @@ class TestTursoStorageSql:
         result = await client.execute("SELECT COUNT(*) FROM posts WHERE id = ?", [article.id])
         assert result.rows[0][0] == 1
 
+    async def test_sql_error_names_its_cause(self, turso: TursoStorage) -> None:
+        """libsql-client answered a missing table with KeyError('result')."""
+        with pytest.raises(ValueError, match="no such table: missing"):
+            await turso._get_client().execute("SELECT * FROM missing")
+
+    async def test_statements_commit_on_their_own(
+        self, turso: TursoStorage, tmp_path: pathlib.Path
+    ) -> None:
+        """Autocommit: another connection sees a write without any commit call."""
+        await turso.save_decision(_make_article("COMMITTED_12345678"), Decision.SKIPPED)
+
+        other = TursoStorage(database_url=f"file:{tmp_path / 'test.db'}", auth_token="")
+        try:
+            assert await other.filter_new_ids(["COMMITTED_12345678"]) == []
+        finally:
+            await other.close()
+
     async def test_error_attempts_increment_in_sql(self, turso: TursoStorage) -> None:
         """UPSERT must accumulate the counter — INSERT OR REPLACE would reset it."""
         article = _make_article("SQL_COUNTER_12345")

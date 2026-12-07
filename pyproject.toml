@@ -8,8 +8,8 @@ dependencies = [
     "httpx>=0.28",
     "beautifulsoup4>=4.13",
     "lxml>=5.3",
-    "google-genai>=3.7",
-    "libsql-client>=0.3",
+    # aiohttp is the async transport ai.py relies on; it used to come with libsql-client
+    "google-genai[aiohttp]>=3.7",
     "pydantic>=2.11",
     "pydantic-settings>=2.8",
     "structlog>=25.2",
@@ -17,6 +17,7 @@ dependencies = [
     "h2>=4.3.0",
     "brotli>=1.2.0",
     "pyyaml>=6.0",
+    "libsql>=0.1.11",
 ]
 
 [project.scripts]
@@ -64,8 +65,8 @@ files = ["src/rz_flow"]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-# libsql-client ships no py.typed marker; TursoStorage wraps it behind StorageProtocol.
-module = ["libsql_client.*"]
+# libsql ships no py.typed marker; TursoStorage wraps it behind StorageProtocol.
+module = ["libsql.*"]
 ignore_missing_imports = true
 
 [tool.ruff]

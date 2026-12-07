@@ -10,10 +10,14 @@ is as simple as writing a new class that implements StorageProtocol.
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
-import libsql_client
+import libsql
 
 from rz_flow.models import (
     AIDecision,
@@ -229,6 +233,53 @@ class StorageProtocol(Protocol):
 
 
 # ── Turso (production) ────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class _ResultSet:
+    columns: tuple[str, ...]
+    rows: list[tuple[Any, ...]]
+    rows_affected: int
+
+
+class _TursoClient:
+    """An async face on ``libsql``, whose connection is synchronous.
+
+    Every call runs on one worker thread, so the event loop never blocks on the
+    network and the connection is only ever used from the thread that opened it.
+    Autocommit: each statement is its own transaction, as with libsql-client.
+    """
+
+    def __init__(self, url: str, auth_token: str) -> None:
+        self._url = url
+        self._token = auth_token
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="turso")
+        self._conn: libsql.Connection | None = None
+
+    def _connection(self) -> libsql.Connection:
+        if self._conn is None:
+            self._conn = libsql.connect(self._url, auth_token=self._token, isolation_level=None)
+        return self._conn
+
+    def _execute(self, sql: str, args: Sequence[object]) -> _ResultSet:
+        cursor = self._connection().execute(sql, tuple(args))
+        columns = tuple(d[0] for d in cursor.description or ())
+        rows = [tuple(r) for r in cursor.fetchall()] if columns else []
+        return _ResultSet(columns=columns, rows=rows, rows_affected=cursor.rowcount)
+
+    async def _run[**P, T](self, fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+        return await asyncio.get_running_loop().run_in_executor(
+            self._worker, lambda: fn(*args, **kwargs)
+        )
+
+    async def execute(self, sql: str, args: Sequence[object] = ()) -> _ResultSet:
+        return await self._run(self._execute, sql, args)
+
+    async def close(self) -> None:
+        if self._conn is not None:
+            conn, self._conn = self._conn, None
+            await self._run(conn.close)
+        self._worker.shutdown(wait=False)
+
+
 class TursoStorage:
     """Turso / libsql-backed storage — used in production."""
 
@@ -241,26 +292,20 @@ class TursoStorage:
         self._url = self._normalize_url(database_url)
         self._token = auth_token
         self._max_error_attempts = max_error_attempts
-        self._client: libsql_client.Client | None = None
+        self._client: _TursoClient | None = None
 
     @staticmethod
     def _normalize_url(database_url: str) -> str:
-        """Normalize Turso URL for libsql-client transport compatibility.
-
-        Some Turso endpoints reject websocket upgrade (wss) with HTTP 505.
-        Converting libsql:// to https:// forces the HTTP transport, which
-        works reliably with the same auth token.
+        """Use https:// for a libsql:// URL: plain HTTP, the transport proven in
+        production (libsql-client once failed on a websocket upgrade with HTTP 505).
         """
         if database_url.startswith("libsql://"):
             return database_url.replace("libsql://", "https://", 1)
         return database_url
 
-    def _get_client(self) -> libsql_client.Client:
+    def _get_client(self) -> _TursoClient:
         if self._client is None:
-            self._client = libsql_client.create_client(
-                url=self._url,
-                auth_token=self._token,
-            )
+            self._client = _TursoClient(self._url, self._token)
         return self._client
 
     async def init(self) -> None:
@@ -270,7 +315,7 @@ class TursoStorage:
         await client.execute(_CREATE_DIGESTS_TABLE)
         await self._migrate(client)
 
-    async def _migrate(self, client: libsql_client.Client) -> None:
+    async def _migrate(self, client: _TursoClient) -> None:
         """Add missing columns, then apply data migrations, for existing databases."""
         result = await client.execute("PRAGMA table_info(posts)")
         existing = {row[1] for row in result.rows}

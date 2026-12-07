@@ -95,7 +95,7 @@ async def fetch_articles(
             try:
                 articles = await _fetch_one(source, client, src_cfg.max_articles)
             except Exception as exc:
-                log.warning("scrape_source_failed", error=str(exc))
+                log.warning("scrape_source_failed", error_type=type(exc).__name__, error=str(exc))
                 failed_sources.append(source.name)
                 source_scraped[source.name] = 0
                 continue

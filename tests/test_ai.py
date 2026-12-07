@@ -13,6 +13,7 @@ from concurrent.futures import Future
 from datetime import UTC, date, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import pytest
 from google.genai import errors as genai_errors
 from google.genai import types
@@ -662,24 +663,9 @@ class TestJudgeCalendar:
             mock_client_cls,
             {
                 "entries": [
-                    {
-                        "id": 101,
-                        "ua_title": "Осінній концерт",
-                        "is_interesting": True,
-                        "same_as": None,
-                    },
-                    {
-                        "id": 102,
-                        "ua_title": "Зустріч клубу",
-                        "is_interesting": False,
-                        "same_as": None,
-                    },
-                    {
-                        "id": 103,
-                        "ua_title": "Фестиваль",
-                        "is_interesting": True,
-                        "same_as": "rz24/abc",
-                    },
+                    {"id": 1, "ua_title": "Осінній концерт", "is_interesting": True},
+                    {"id": 2, "ua_title": "Зустріч клубу", "is_interesting": False},
+                    {"id": 3, "ua_title": "Фестиваль", "is_interesting": True, "same_as": "n1"},
                 ]
             },
         )
@@ -693,27 +679,42 @@ class TestJudgeCalendar:
         ]
         assert mock_client.aio.models.generate_content.call_count == 1
         contents = mock_client.aio.models.generate_content.call_args.kwargs["contents"]
-        for text in ("101", "Koncert jesienny w Filharmonii", "2026-10-31", "2026-11-01"):
-            assert text in contents
-        for text in ("rz24/abc", "Фестиваль світла"):
+        for text in (
+            "Koncert jesienny w Filharmonii",
+            "2026-10-31",
+            "2026-11-01",
+            "Фестиваль світла",
+        ):
             assert text in contents
 
     @patch("rz_flow.ai.genai.Client")
-    async def test_same_as_naming_no_given_news_event_is_none_and_unasked_ids_ignored(
+    async def test_request_names_entries_by_short_keys_not_by_their_ids(
+        self, mock_client_cls: MagicMock
+    ) -> None:
+        """Gemini once answered 1255 for the entry 151255; short keys leave less to mangle."""
+        mock_client = self._client(mock_client_cls, {"entries": []})
+
+        await GeminiAIFilter(api_key="fake-key").judge_calendar(_ENTRIES, _NEWS)
+
+        contents = mock_client.aio.models.generate_content.call_args.kwargs["contents"]
+        entries_json, news_json = (line for line in contents.splitlines() if line.startswith("["))
+        assert [e["id"] for e in json.loads(entries_json)] == [1, 2, 3]
+        assert [e["id"] for e in json.loads(news_json)] == ["n1"]
+        for real_id in ("101", "102", "103", "rz24/abc"):
+            assert real_id not in contents
+
+    @patch("rz_flow.ai.genai.Client")
+    async def test_same_as_naming_no_given_news_event_is_none_and_unasked_keys_ignored(
         self, mock_client_cls: MagicMock
     ) -> None:
         self._client(
             mock_client_cls,
             {
                 "entries": [
-                    {
-                        "id": 101,
-                        "ua_title": "Концерт",
-                        "is_interesting": True,
-                        "same_as": "rz24/xyz",
-                    },
-                    {"id": 999, "ua_title": "Вигадка", "is_interesting": True, "same_as": None},
-                    {"id": 101, "ua_title": "Ще раз", "is_interesting": False, "same_as": None},
+                    {"id": 1, "ua_title": "Концерт", "is_interesting": True, "same_as": "n7"},
+                    {"id": 101, "ua_title": "Справжній ID", "is_interesting": True},
+                    {"id": 4, "ua_title": "Вигадка", "is_interesting": True, "same_as": None},
+                    {"id": 1, "ua_title": "Ще раз", "is_interesting": False, "same_as": None},
                 ]
             },
         )
@@ -729,7 +730,7 @@ class TestJudgeCalendar:
         fake_429 = genai_errors.ClientError(
             429, {"error": {"code": 429, "details": [{"retryDelay": "10s"}]}}
         )
-        answer = {"entries": [{"id": 101, "ua_title": "Концерт", "is_interesting": True}]}
+        answer = {"entries": [{"id": 1, "ua_title": "Концерт", "is_interesting": True}]}
         mock_client.aio.models.generate_content = AsyncMock(
             side_effect=[fake_429, _make_gemini_response(answer)]
         )
@@ -773,3 +774,23 @@ class TestJudgeCalendar:
         same_as = item["properties"]["same_as"]
         assert (same_as["type"], same_as["nullable"]) == ("string", True)
         assert set(item["required"]) == {"id", "ua_title", "is_interesting"}
+
+
+class TestSdkRetries:
+    """Every Gemini request costs daily quota (ADR 0002), so only our own tenacity
+    retries may repeat one; the SDK must never re-send on its own."""
+
+    async def test_connection_drop_is_not_resent_by_the_sdk(self) -> None:
+        # A real client (no network): the aiohttp transport drops the connection,
+        # which may happen after Gemini has already counted the request.
+        ai = GeminiAIFilter(api_key="fake-key")
+        sent = AsyncMock(side_effect=aiohttp.ServerDisconnectedError())
+
+        with (
+            patch.object(aiohttp.ClientSession, "request", sent),
+            patch("google.genai._api_client.asyncio.sleep", AsyncMock()),
+            pytest.raises(aiohttp.ServerDisconnectedError),
+        ):
+            await ai.evaluate(_make_article())
+
+        assert sent.await_count == 1

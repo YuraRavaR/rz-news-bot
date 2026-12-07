@@ -958,6 +958,76 @@ class TestAdminSendFailuresAreLogged:
         assert "Forbidden: bot was blocked" in descriptions
 
 
+def _ok() -> Response:
+    return Response(200, json={"ok": True, "result": {"message_id": 99}})
+
+
+class TestAdminSendRetries:
+    """A lost alert or run report chunk hides what happened; a duplicate harms nobody."""
+
+    @respx.mock
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            pytest.param(httpx.ReadTimeout("timed out"), id="read-timeout"),
+            pytest.param(httpx.ConnectError("Connection refused"), id="connect-error"),
+            pytest.param(Response(502, text="Bad Gateway"), id="5xx"),
+        ],
+    )
+    async def test_run_report_chunk_is_resent_after_a_failure_it_may_survive(
+        self, failure: Response | Exception
+    ) -> None:
+        from rz_flow.pipeline import PipelineStats
+
+        route = respx.post(_tg_url("sendMessage"))
+        route.side_effect = [failure, _ok()]
+        publisher = TelegramPublisher(
+            bot_token="fake-token", channel_id="-100channel", admin_chat_id="777admin"
+        )
+
+        with capture_logs() as logs:
+            await publisher.send_run_report(PipelineStats())
+
+        assert route.call_count == 2
+        events = [entry["event"] for entry in logs]
+        assert "run_report_sent" in events
+        assert "run_report_send_failed" not in events
+
+    @respx.mock
+    async def test_alert_is_resent_after_a_read_timeout(self) -> None:
+        route = respx.post(_tg_url("sendMessage"))
+        route.side_effect = [httpx.ReadTimeout("timed out"), _ok()]
+        publisher = TelegramPublisher(bot_token="fake-token", channel_id="-100channel")
+
+        with capture_logs() as logs:
+            await publisher.send_alert("oops")
+
+        assert route.call_count == 2
+        assert "admin_alert_sent" in [entry["event"] for entry in logs]
+
+    @respx.mock
+    async def test_gives_up_after_three_attempts(self) -> None:
+        route = respx.post(_tg_url("sendMessage")).mock(side_effect=httpx.ReadTimeout("timed out"))
+        publisher = TelegramPublisher(bot_token="fake-token", channel_id="-100channel")
+
+        with capture_logs() as logs:
+            await publisher.send_alert("oops")
+
+        assert route.call_count == 3
+        assert "alert_send_failed" in [entry["event"] for entry in logs]
+
+    @respx.mock
+    async def test_rejected_message_is_not_resent(self) -> None:
+        route = respx.post(_tg_url("sendMessage")).mock(
+            return_value=Response(400, json={"ok": False, "description": "can't parse entities"})
+        )
+        publisher = TelegramPublisher(bot_token="fake-token", channel_id="-100channel")
+
+        await publisher.send_alert("oops")
+
+        assert route.call_count == 1
+
+
 class TestPostOkFalse:
     """Telegram can answer 2xx with ``ok: false``: the Post was not sent."""
 

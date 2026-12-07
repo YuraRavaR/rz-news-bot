@@ -632,7 +632,7 @@ def _source_line(report: str, source_name: str) -> str:
 
 
 class TestSourceWindowWarning:
-    """A Source whose whole window is new may have had older Articles cut off."""
+    """A Source whose Articles are all new may have had older ones cut off."""
 
     async def test_full_window_of_new_articles_is_flagged(
         self, bot_api: FakeBotApi, storage: InMemoryStorage
@@ -645,43 +645,60 @@ class TestSourceWindowWarning:
         assert "⚠️" in line
         assert "max_articles=3" in line
 
-    async def test_fewer_articles_than_the_window_are_not_flagged(
+    async def test_fewer_articles_than_the_window_all_new_are_flagged(
         self, bot_api: FakeBotApi, storage: InMemoryStorage
     ) -> None:
+        # The listing ran out before max_articles: a bigger window would not help
         articles = [_article(f"FEW_{i}") for i in range(2)]
 
         stats = await _run(storage, articles, _event_decision(), flow_config=_flow_config(3))
 
-        assert "⚠️" not in _source_line(_build_run_report(stats, dry_run=False), _RZ24)
+        line = _source_line(_build_run_report(stats, dry_run=False), _RZ24)
+        assert "⚠️" in line
+        assert "max_articles" not in line
+        assert "сторінк" in line
 
-    async def test_full_window_with_an_article_already_in_storage_is_not_flagged(
+    async def test_a_source_that_returned_nothing_is_not_flagged(
+        self, bot_api: FakeBotApi, storage: InMemoryStorage
+    ) -> None:
+        articles = [_article(f"ONLY_{i}") for i in range(2)]
+
+        stats = await _run(
+            storage, articles, _event_decision(), flow_config=_flow_config(3, rzn_window=3)
+        )
+
+        assert _RZN not in stats.source_window_full
+
+    async def test_window_with_an_article_already_in_storage_is_not_flagged(
         self, bot_api: FakeBotApi, storage: InMemoryStorage
     ) -> None:
         seen = _article("SEEN_0")
         await _run(storage, [seen], _event_decision(), flow_config=_flow_config(3))
 
-        articles = [seen, _article("SEEN_1"), _article("SEEN_2")]
+        articles = [seen, _article("SEEN_1")]
         stats = await _run(storage, articles, _event_decision(), flow_config=_flow_config(3))
 
         assert "⚠️" not in _source_line(_build_run_report(stats, dry_run=False), _RZ24)
 
-    async def test_full_window_with_an_error_article_being_retried_is_not_flagged(
+    async def test_window_with_an_error_article_being_retried_is_not_flagged(
         self, bot_api: FakeBotApi, storage: InMemoryStorage
     ) -> None:
         retried = _article("RETRY_0")
         await storage.save_decision(retried, Decision.ERROR)
 
-        articles = [retried, _article("RETRY_1"), _article("RETRY_2")]
+        articles = [retried, _article("RETRY_1")]
         stats = await _run(storage, articles, _event_decision(), flow_config=_flow_config(3))
 
         # The Error Article is new again, but it proves the window overlapped a Run
-        assert stats.new_articles == 3
+        assert stats.new_articles == 2
         assert "⚠️" not in _source_line(_build_run_report(stats, dry_run=False), _RZ24)
 
     async def test_other_sources_are_unaffected(
         self, bot_api: FakeBotApi, storage: InMemoryStorage
     ) -> None:
-        articles = [_article(f"MIX_{i}") for i in range(3)] + [_rzn_article("mix-a")]
+        seen = _rzn_article("mix-seen")
+        await _run(storage, [seen], _event_decision(), flow_config=_flow_config(3, rzn_window=3))
+        articles = [_article(f"MIX_{i}") for i in range(3)] + [seen, _rzn_article("mix-a")]
 
         stats = await _run(
             storage, articles, _event_decision(), flow_config=_flow_config(3, rzn_window=3)

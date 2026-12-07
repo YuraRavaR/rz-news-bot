@@ -163,8 +163,8 @@ class PipelineStats:
     source_new: dict[str, int] = field(default_factory=dict)
     # source name → scrape URL (for clickable admin run report)
     source_urls: dict[str, str] = field(default_factory=dict)
-    # source name → max_articles, for Sources whose whole window was new Articles
-    # (older ones may have been cut off; the window may need to grow)
+    # source name → max_articles, for Sources whose Articles were all new
+    # (older ones may have been cut off; see _check_source_windows)
     source_window_full: dict[str, int] = field(default_factory=dict)
     # Per-article log for admin run report
     article_log: list[ArticleRunEntry] = field(default_factory=list)
@@ -425,18 +425,21 @@ class Pipeline:
         new_articles: list[Article],
         log: structlog.stdlib.BoundLogger,
     ) -> None:
-        """Flag Sources that returned their full window, none of it already in storage.
+        """Flag Sources whose returned Articles (at least one) are all new, none in storage.
 
-        A listing page shows only its newest ``max_articles`` Articles; if more than
-        that appeared since the last Run, the older ones were never seen. An Error
-        Article being retried counts as new but proves the window overlapped a Run,
-        so storage is asked once, and only when some window looks all new.
+        A Source sees only the newest Articles on its listing page, up to
+        ``max_articles``; if more than that appeared since the last Run, the older
+        ones were never seen. The count does not matter: a listing shorter than
+        ``max_articles`` overflows just the same, it only needs a second page rather
+        than a bigger window. An Error Article being retried counts as new but proves
+        the window overlapped a Run, so storage is asked once, and only when some
+        window looks all new.
         """
         candidates = {
             source.name: src.max_articles
             for source, src in source_pairs
-            if stats.source_scraped.get(source.name, 0) == src.max_articles
-            and stats.source_new.get(source.name, 0) == src.max_articles
+            if (scraped := stats.source_scraped.get(source.name, 0)) > 0
+            and stats.source_new.get(source.name, 0) == scraped
         }
         if not candidates:
             return

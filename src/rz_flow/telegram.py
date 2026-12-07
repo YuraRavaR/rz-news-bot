@@ -421,10 +421,15 @@ def _collect_run_report_segments(
             new = stats.source_new.get(name, 0)
             tail = f": {new} new of {scraped}"
             window = stats.source_window_full.get(name)
-            if window is not None:
+            if window is not None and scraped >= window:
                 tail += (
                     f" ⚠️ вікно max_articles={window} заповнене лише новими статтями: "
                     "старіші могли не потрапити, варто його збільшити"
+                )
+            elif window is not None:
+                tail += (
+                    " ⚠️ уся сторінка-список нова, жодної вже баченої статті: "
+                    "старіші могли не потрапити, потрібна друга сторінка"
                 )
             url = stats.source_urls.get(name, "").strip()
             if url:

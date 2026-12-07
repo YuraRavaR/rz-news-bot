@@ -8,7 +8,11 @@ permissions:
   contents: read
 
 on:
-  # Every ~3h at :23 UTC (not :00 — less queue contention per GitHub schedule docs)
+  # Backup only. GitHub drops most scheduled Runs and starts the rest hours late
+  # (#74), so cron-job.org starts this workflow through workflow_dispatch at these
+  # same times. Overlap is safe: the concurrency group below serialises Runs, and
+  # the second one finds no new Articles. Every ~3h at :23 UTC (not :00, which has
+  # more queue contention per GitHub schedule docs).
   schedule:
     - cron: "23 4,7,10,13,16,19 * * *"
 

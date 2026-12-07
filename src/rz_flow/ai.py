@@ -353,8 +353,10 @@ _CALENDAR_SYSTEM_PROMPT = """\
 Жешув (Польща). Готуєш Дайджест подій на вихідні.
 
 Отримуєш два списки:
-  • calendar_entries — записи міського календаря подій (польською): id, title_pl, дати
-  • news_events — події з новин, які вже є в Дайджесті (українською): id, ua_title, дати
+  • calendar_entries — записи міського календаря подій (польською): id (номер 1, 2, 3…),
+    title_pl, дати
+  • news_events — події з новин, які вже є в Дайджесті (українською): id (n1, n2…),
+    ua_title, дати
 
 Для КОЖНОГО запису calendar_entries поверни:
   • id — той самий id запису
@@ -385,7 +387,10 @@ _CALENDAR_RESPONSE_SCHEMA: dict[str, object] = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "id": {"type": "integer", "description": "The Calendar entry's id"},
+                    "id": {
+                        "type": "integer",
+                        "description": "The Calendar entry's id, copied exactly",
+                    },
                     "ua_title": {
                         "type": "string",
                         "description": "Ukrainian translation of the entry's title (concise)",
@@ -398,7 +403,7 @@ _CALENDAR_RESPONSE_SCHEMA: dict[str, object] = {
                         "type": "string",
                         "nullable": True,
                         "description": (
-                            "id of the news event about the same event; null when none is"
+                            "id of the news event about the same event (n1, n2…); null when none is"
                         ),
                     },
                 },
@@ -492,22 +497,26 @@ class GeminiAIFilter:
 
         Raises the same errors as ``evaluate``, with the same retries.
         """
+        # The request names entries and news events by short per-request keys, not
+        # by their real IDs: Gemini once answered 1255 for the entry 151255
+        by_key = {key: entry for key, entry in enumerate(entries, start=1)}
+        news_by_key = {f"n{key}": event.id for key, event in enumerate(news_events, start=1)}
         user_content = _CALENDAR_USER_PROMPT_TEMPLATE.format(
             entries=json.dumps(
                 [
-                    {"id": e.id, "title_pl": e.title_pl, **_date_fields(e.start, e.end)}
-                    for e in entries
+                    {"id": key, "title_pl": e.title_pl, **_date_fields(e.start, e.end)}
+                    for key, e in by_key.items()
                 ],
                 ensure_ascii=False,
             ),
             news_events=json.dumps(
                 [
                     {
-                        "id": e.id,
+                        "id": key,
                         "ua_title": e.ua_title or e.title_pl,
                         **_date_fields(e.event_start, e.event_end),
                     }
-                    for e in news_events
+                    for key, e in zip(news_by_key, news_events, strict=True)
                 ],
                 ensure_ascii=False,
             ),
@@ -520,22 +529,23 @@ class GeminiAIFilter:
             subject=f"the Digest's {len(entries)} Calendar entries",
             calendar_entries=len(entries),
         )
-        asked = {e.id for e in entries}
-        news_ids = {e.id for e in news_events}
         verdicts: list[CalendarVerdict] = []
         judged: set[int] = set()
         for item in json.loads(raw_text)["entries"]:
-            verdict = CalendarVerdict(**item)
-            if verdict.id not in asked or verdict.id in judged:
-                logger.warning("calendar_verdict_ignored", entry_id=verdict.id)
+            answer = CalendarVerdict(**item)
+            entry = by_key.get(answer.id)
+            if entry is None or answer.id in judged:
+                logger.warning("calendar_verdict_ignored", entry_key=answer.id)
                 continue
-            if verdict.same_as is not None and verdict.same_as not in news_ids:
-                logger.warning(
-                    "calendar_same_as_dropped", entry_id=verdict.id, same_as=verdict.same_as
-                )
-                verdict = verdict.model_copy(update={"same_as": None})
-            judged.add(verdict.id)
-            verdicts.append(verdict)
+            judged.add(answer.id)
+            same_as = None
+            if answer.same_as is not None:
+                same_as = news_by_key.get(answer.same_as)
+                if same_as is None:
+                    logger.warning(
+                        "calendar_same_as_dropped", entry_id=entry.id, same_as=answer.same_as
+                    )
+            verdicts.append(answer.model_copy(update={"id": entry.id, "same_as": same_as}))
         return verdicts
 
     async def _generate(

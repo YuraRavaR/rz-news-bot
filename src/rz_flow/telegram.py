@@ -763,6 +763,22 @@ class TelegramPublisher:
         message_id: int = data["result"]["message_id"]
         return message_id
 
+    @retry(
+        retry=retry_if_exception_type((TelegramUnreachableError, TelegramDeliveryUnknownError)),
+        wait=wait_exponential(multiplier=2, min=2, max=10),
+        stop=stop_after_attempt(3),
+        reraise=True,
+    )
+    async def _send_admin_message(
+        self, client: httpx.AsyncClient, payload: dict[str, Any], *, target: str
+    ) -> int:
+        """``_send_message`` for the admin chat, retried when it may not have arrived.
+
+        Unlike a channel Post, a message the admin sees twice harms nobody, while a lost
+        alert or run report chunk hides what happened, so a timeout or 5xx is retried.
+        """
+        return await self._send_message(client, payload, target=target)
+
     def _admin_send_target(self) -> str:
         """Log label for where alerts/reports go (no chat IDs)."""
         return "admin_chat" if self._admin_chat_configured else "channel"
@@ -773,7 +789,7 @@ class TelegramPublisher:
         try:
             logger.info("admin_alert_sending", target=target)
             async with httpx.AsyncClient(timeout=10.0) as client:
-                message_id = await self._send_message(
+                message_id = await self._send_admin_message(
                     client,
                     {
                         "chat_id": self._alert_chat_id,
@@ -829,7 +845,13 @@ class TelegramPublisher:
                 report_chunks=len(chunks),
             )
         except Exception as exc:
-            logger.error("run_report_send_failed", target=target, dry_run=dry_run, error=str(exc))
+            logger.error(
+                "run_report_send_failed",
+                target=target,
+                dry_run=dry_run,
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
 
     async def send_weekly_report(self, segments: list[str]) -> bool:
         """Send the Weekly report to the admin chat, split like the run report when long.
@@ -864,7 +886,7 @@ class TelegramPublisher:
                 if i:
                     await asyncio.sleep(0.35)
                 try:
-                    last_msg_id = await self._send_message(
+                    last_msg_id = await self._send_admin_message(
                         client,
                         {
                             "chat_id": self._alert_chat_id,

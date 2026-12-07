@@ -26,6 +26,7 @@ def no_retry_backoff() -> Iterator[None]:
         GeminiAIFilter.evaluate,
         GeminiAIFilter.judge_calendar,
         TelegramPublisher._publish_reaching_telegram,
+        TelegramPublisher._send_admin_message,
         _fetch_one,
         _fetch_day,
     ]

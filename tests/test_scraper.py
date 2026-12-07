@@ -8,9 +8,11 @@ Key AQA lesson: we mock the HTTP layer with respx so the test:
 
 import pathlib
 
+import httpx
 import pytest
 import respx
 from httpx import Response
+from structlog.testing import capture_logs
 
 from rz_flow.config import Settings
 from rz_flow.flow_config import FlowConfig, PipelineConfig, SourceConfig
@@ -98,6 +100,21 @@ async def test_fetch_articles_continues_when_one_source_fails() -> None:
     assert len(articles) > 0
     # All returned IDs carry the rzn/ prefix from RzeszowNewsScraper
     assert all(a.id.startswith("rzn/") for a in articles)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_failed_source_logs_the_error_type_even_when_the_message_is_empty() -> None:
+    """Some httpx errors stringify to "", so the type is the only clue to the cause."""
+    rn = (FIXTURES_DIR / "rzeszow_news_sample.html").read_text()
+    respx.get("https://rzeszow24.info/najnowsze").mock(side_effect=httpx.RemoteProtocolError(""))
+    respx.get("https://rzeszow-news.pl/").mock(return_value=Response(200, text=rn))
+
+    with capture_logs() as logs:
+        await fetch_articles(_make_settings(), _make_flow_config())
+
+    failed = [e for e in logs if e["event"] == "scrape_source_failed"]
+    assert [(e["error_type"], e["error"]) for e in failed] == [("RemoteProtocolError", "")]
 
 
 @pytest.mark.asyncio

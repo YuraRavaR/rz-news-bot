@@ -8,16 +8,18 @@ Published on success.
 Calendar entries are translated, filtered and matched against the news events in one
 Gemini request per Digest (none without entries), about one a week (ADR 0002). When
 the Calendar cannot be read or that request fails, the Digest goes out with news events
-only and the admin is alerted.
+only and the admin is alerted. The one exception is Gemini being unavailable (503) on
+Friday before 12:00 Warsaw: a later attempt comes that day, so the whole Digest waits
+for it (#75), at the cost of one more request that weekend.
 """
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import structlog
 
-from rz_flow.ai import GeminiAIFilter
+from rz_flow.ai import GeminiAIFilter, GeminiUnavailableError
 from rz_flow.city_calendar import read_weekend_calendar
 from rz_flow.config import Settings
 from rz_flow.flow_config import FlowConfig
@@ -40,6 +42,11 @@ logger = structlog.get_logger(__name__)
 _DIGEST_TIMEZONE = ZoneInfo("Europe/Warsaw")
 
 _FRIDAY = 4
+
+# Friday's Digest attempts are triggered at 08:23 and 11:23 UTC: 09:23 and 12:23 Warsaw
+# in winter, 10:23 and 13:23 in summer, so the first is always before this and the last
+# always after it. GitHub's backup schedule, when it fires late, counts as a last one.
+_LAST_ATTEMPT_FROM = time(12, 0)
 
 
 _UA_WEEKEND_DAYS = ("Пʼятниця", "Субота", "Неділя")
@@ -72,6 +79,14 @@ def digest_weekend(today: date) -> tuple[date, date]:
 
 def today_in_warsaw() -> date:
     return datetime.now(_DIGEST_TIMEZONE).date()
+
+
+def is_last_attempt(now: datetime) -> bool:
+    """Whether no Digest attempt is still to come: true except on Friday before 12:00
+    Warsaw, when the second Friday attempt is still ahead.
+    """
+    local = now.astimezone(_DIGEST_TIMEZONE)
+    return local.weekday() != _FRIDAY or local.time() >= _LAST_ATTEMPT_FROM
 
 
 @dataclass(frozen=True)
@@ -162,14 +177,18 @@ async def run_digest(
     flow_config: FlowConfig,
     storage: StorageProtocol,
     *,
-    today: date | None = None,
+    now: datetime | None = None,
     dry_run: bool = False,
     staging: bool = False,
 ) -> int:
     """Build and post the coming weekend's Digest; returns the CLI exit code."""
-    friday, sunday = digest_weekend(today or today_in_warsaw())
+    now = now or datetime.now(_DIGEST_TIMEZONE)
+    friday, sunday = digest_weekend(now.astimezone(_DIGEST_TIMEZONE).date())
+    last_attempt = is_last_attempt(now)
     try:
-        return await _run_digest(settings, flow_config, storage, friday, sunday, dry_run, staging)
+        return await _run_digest(
+            settings, flow_config, storage, friday, sunday, dry_run, staging, last_attempt
+        )
     except Exception as exc:
         # An unexpected failure, storage above all; a Publishing record left behind
         # still blocks a second Digest
@@ -191,6 +210,7 @@ async def _run_digest(
     sunday: date,
     dry_run: bool,
     staging: bool,
+    last_attempt: bool,
 ) -> int:
     log = logger.bind(weekend=friday.isoformat(), dry_run=dry_run, staging=staging)
 
@@ -206,8 +226,21 @@ async def _run_digest(
 
     events = await storage.published_events_between(friday, sunday)
     items = [_digest_item(e, events_channel_id) for e in events]
-    items += await _calendar_items(settings, flow_config, friday, sunday, events)
     weekend = format_event_date(friday, sunday)
+    try:
+        items += await _calendar_items(
+            settings, flow_config, friday, sunday, events, last_attempt=last_attempt
+        )
+    except GeminiUnavailableError as exc:
+        # Nothing posted and nothing written: the next attempt starts afresh
+        log.warning("digest_waits_for_last_attempt", error_type=type(exc).__name__, error=str(exc))
+        await _alert(
+            settings,
+            f"Дайджест на вихідні {weekend} відкладено: записи календаря не оцінено "
+            f"({type(exc).__name__}: {exc}). Наступна спроба сьогодні після "
+            f"{_LAST_ATTEMPT_FROM:%H:%M} опублікує його навіть без календаря.",
+        )
+        return 0
     if len(items) < MIN_DIGEST_ITEMS:
         log.info("digest_skipped", reason="too_few_items", items=len(items))
         await _alert(
@@ -273,9 +306,12 @@ async def _calendar_items(
     friday: date,
     sunday: date,
     events: list[DatedEvent],
+    *,
+    last_attempt: bool,
 ) -> list[DigestItem]:
     """The weekend's Calendar entries the AI kept: interesting, and not the same event as
-    a news event. None, with an admin alert, when the Calendar or the AI request fails.
+    a news event. None, with an admin alert, when the Calendar or the AI request fails,
+    except that ``GeminiUnavailableError`` is raised when a later attempt is still to come.
     """
     log = logger.bind(weekend=friday.isoformat())
     news_only = "Дайджест вийде лише з подіями з новин."
@@ -294,6 +330,8 @@ async def _calendar_items(
         )
         verdicts = {v.id: v for v in await ai.judge_calendar(reading.entries, events)}
     except Exception as exc:
+        if isinstance(exc, GeminiUnavailableError) and not last_attempt:
+            raise
         log.error("digest_calendar_not_judged", error_type=type(exc).__name__, error=str(exc))
         weekend = format_event_date(friday, sunday)
         await _alert(

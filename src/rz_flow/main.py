@@ -15,7 +15,7 @@ import argparse
 import asyncio
 import os
 import sys
-from datetime import date
+from datetime import date, datetime
 
 import structlog
 
@@ -36,9 +36,10 @@ async def _async_main(
     digest: bool = False,
     weekly_report: bool = False,
     today: date | None = None,
+    now: datetime | None = None,
 ) -> int:
-    """Run one CLI mode; ``today`` (Warsaw) is injectable for the Digest's and the
-    Weekly report's tests.
+    """Run one CLI mode; the clock is injectable for tests: ``now`` for the Digest,
+    ``today`` (Warsaw) for the Weekly report.
     """
     settings = get_settings()
     flow_config = load_flow_config()
@@ -69,7 +70,7 @@ async def _async_main(
 
         if digest:
             return await run_digest(
-                settings, flow_config, storage, today=today, dry_run=dry_run, staging=staging
+                settings, flow_config, storage, now=now, dry_run=dry_run, staging=staging
             )
         if weekly_report:
             return await run_weekly_report(

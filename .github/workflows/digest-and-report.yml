@@ -10,7 +10,10 @@ permissions:
 on:
   # Both at 08:23 UTC (09:23 Warsaw in winter, 10:23 in summer), between the 07:23 and
   # 10:23 publish Runs. The mode comes from which schedule fired, so these two strings
-  # must match the ones in the mode expression below.
+  # must match the ones in the mode expression below. Backup only, as in publish.yml:
+  # cron-job.org dispatches this workflow with the mode input (#74), the Digest twice on
+  # Friday (08:23 and 11:23 UTC); after a Gemini 503 before 12:00 Warsaw it waits for
+  # the second one (#75).
   schedule:
     - cron: "23 8 * * 5" # Friday → Digest
     - cron: "23 8 * * 1" # Monday → Weekly report

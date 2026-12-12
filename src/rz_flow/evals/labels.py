@@ -13,7 +13,7 @@ from datetime import date
 from enum import StrEnum
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from rz_flow.evals.models import EvalCase
 from rz_flow.models import full_text_holds_lead
@@ -38,6 +38,20 @@ class Label(BaseModel):
     event_start: date | None = None
     event_end: date | None = None
 
+    @model_validator(mode="after")
+    def _event_dates(self) -> "Label":
+        """Dates only on an event with a first day; a last day equal to the first is
+        a single day.
+        """
+        if not self.is_event or self.event_start is None:
+            self.event_start = self.event_end = None
+        elif self.event_end is not None:
+            if self.event_end < self.event_start:
+                raise ValueError("the last day is before the first")
+            if self.event_end == self.event_start:
+                self.event_end = None
+        return self
+
 
 _WORTH_ANSWERS = {"y": Worth.YES, "n": Worth.NO, "u": Worth.UNSURE}
 _QUIT = "q"
@@ -59,13 +73,14 @@ def read_labels(path: Path) -> dict[str, Label]:
     return labels
 
 
-def _append(path: Path, label: Label) -> None:
+def append_label(path: Path, label: Label) -> None:
+    """Add one label at the end of the file; a later line for a case wins."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:
         f.write(json.dumps(label.model_dump(mode="json"), ensure_ascii=False) + "\n")
 
 
-def _texts_to_show(case: EvalCase) -> list[str]:
+def texts_to_show(case: EvalCase) -> list[str]:
     """The lead and the full text, the lead left out when the full text starts with it."""
     lead, body = case.summary_pl, case.body_pl or ""
     if not body:
@@ -78,7 +93,7 @@ def _show_case(case: EvalCase, number: int, total: int, show: Callable[[str], No
     show(f"══════ {number}/{total} · {case.id} · {case.judged_at.date().isoformat()} ══════")
     show(case.title_pl)
     show("")
-    for text in _texts_to_show(case):
+    for text in texts_to_show(case):
         show(text)
         show("")
     show(case.url)
@@ -129,7 +144,7 @@ def _ask_label(case: EvalCase, ask: Callable[[str], str]) -> Label:
         end = _parse_optional_date(answer)
         if end is not None and end < start:
             raise ValueError("the last day is before the first")
-        return None if end == start else end
+        return end
 
     end = _ask_until(ask, "Last day (YYYY-MM-DD, Enter for a single day): ", parse_end)
     return Label(id=case.id, worth=worth, is_event=True, event_start=start, event_end=end)
@@ -156,6 +171,6 @@ def label_cases(
             label = _ask_label(case, ask)
         except _Quit:
             break
-        _append(labels_path, label)
+        append_label(labels_path, label)
         count += 1
     return count

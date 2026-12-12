@@ -32,10 +32,18 @@ def full_text_holds_lead(lead: str, full_text: str) -> bool:
     full text alone says everything the lead does.
 
     On both Sources the listed lead is the start of the full text (16 of 16 live
-    Articles on 2026-12-12); this guards the exceptions.
+    Articles on 2026-12-12); this guards the exceptions. Spacing and dashes are
+    compared loosely: rzeszow-news.pl lists the lead with "-" where the page has "–".
     """
-    lead_words = " ".join(lead.split())
-    return not lead_words or " ".join(full_text.split()).startswith(lead_words[:_LEAD_PREFIX_CHARS])
+    lead_words = _loose(lead)
+    return not lead_words or _loose(full_text).startswith(lead_words[:_LEAD_PREFIX_CHARS])
+
+
+_DASHES = str.maketrans({"\u2013": "-", "\u2014": "-"})
+
+
+def _loose(text: str) -> str:
+    return " ".join(text.split()).translate(_DASHES)
 
 
 class Category(StrEnum):

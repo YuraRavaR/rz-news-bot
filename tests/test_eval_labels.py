@@ -169,6 +169,19 @@ def test_a_full_text_that_opens_with_the_lead_takes_its_place(tmp_path: pathlib.
     assert terminal.screen.count("Lead a") == 1
 
 
+def test_a_lead_that_differs_only_in_its_dash_is_shown_once(tmp_path: pathlib.Path) -> None:
+    """rzeszow-news.pl lists the lead with "-" where the page has "–" or "—"."""
+    case = EvalCase(
+        **_case("a").model_dump(exclude={"summary_pl", "body_pl"}),
+        summary_pl="Miliardy złotych - taką kwotą — dysponuje NFZ",
+        body_pl="Miliardy złotych – taką kwotą - dysponuje NFZ w tym roku.",
+    )
+
+    _, terminal = _run([case], tmp_path / "labels.jsonl", ["n", "n"])
+
+    assert terminal.screen.count("Miliardy złotych") == 1
+
+
 def test_a_lead_the_full_text_lacks_is_shown_too(tmp_path: pathlib.Path) -> None:
     """The labeller sees what the AI saw in a lead eval Run."""
     _, terminal = _run([_case("a")], tmp_path / "labels.jsonl", ["n", "n"])

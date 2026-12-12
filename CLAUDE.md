@@ -23,7 +23,7 @@ uv run rz-flow --staging [--dry-run]            # staging channel + staging Turs
 uv run rz-flow --init-db [--staging]            # create/migrate tables and exit
 uv run rz-flow --digest [--dry-run] [--staging] # post the weekend Digest (digest.py) and exit
 uv run rz-flow --weekly-report [--dry-run] [--staging] # last week's report to the admin chat
-uv run rz-flow-eval build|label|compare        # the Eval set (evals/); an Eval Run goes through eval.yml
+uv run rz-flow-eval build|label [--web]|compare # the Eval set (evals/); an Eval Run goes through eval.yml
 ```
 
 Running the CLI needs a filled `.env` (see `.env.example`); set `APP_ENV=development` locally to suppress crash/quota alerts. Coverage must stay ≥ 70% (`fail_under`). Ruff enforces `ANN` (type annotations) in `src/` but not in `tests/`.
@@ -55,7 +55,7 @@ The Calendar (`city_calendar.py`, deliberately not `calendar.py`) is the city's 
 
 After the run, `main.py` sends `stats.alerts` and a run report to `TELEGRAM_ADMIN_CHAT_ID` and writes a GitHub step summary.
 
-The Eval set (`evals/` package, `rz-flow-eval`, decisions in #55) reads cases from `posts` and uses two more tables, `article_bodies` (meant for reuse by #79) and `eval_results` (per `run_id`), defined in `storage.py` with the rest of the schema. `evals/cases.txt` is written once and the Labels in `evals/labels.jsonl` refer to it, so a new draw orphans them; a case without a body is replaced by the next draw key of its stratum (`sampling.py`). Committed files hold IDs and Labels only, because the repo is public. Labelling is blind: `EvalCase` carries no AI field. An Eval Run judges each case as of its `seen_at` (`evaluate(now=...)`); `input=full` passes `body_pl`, which takes the lead's place in today's prompt when it starts with the lead (`models.full_text_holds_lead`; true on both Sources) until #79 writes a full-text prompt. An unreachable page stops `build` without writing the cases file; a rerun reuses the bodies already stored.
+The Eval set (`evals/` package, `rz-flow-eval`, decisions in #55) reads cases from `posts` and uses two more tables, `article_bodies` (meant for reuse by #79) and `eval_results` (per `run_id`), defined in `storage.py` with the rest of the schema. `evals/cases.txt` is written once and the Labels in `evals/labels.jsonl` refer to it, so a new draw orphans them; a case without a body is replaced by the next draw key of its stratum (`sampling.py`). Committed files hold IDs and Labels only, because the repo is public. Labelling is blind: `EvalCase` carries no AI field. `label --web` (`label_web.py`) serves the same labeller on 127.0.0.1 with stdlib `http.server`; the date rules live in `Label`, so both write the same lines. An Eval Run judges each case as of its `seen_at` (`evaluate(now=...)`); `input=full` passes `body_pl`, which takes the lead's place in today's prompt when it starts with the lead (`models.full_text_holds_lead`, dashes compared loosely; false for 3 of the 74 cases with a lead, where rzeszow-news.pl lists a different excerpt) until #79 writes a full-text prompt. An unreachable page stops `build` without writing the cases file; a rerun reuses the bodies already stored.
 
 ### Retry/persistence semantics (the subtle part)
 

@@ -2,7 +2,7 @@
 
 Usage:
     uv run rz-flow-eval build [--seed N]        # draw the set, fetch bodies, write evals/cases.txt
-    uv run rz-flow-eval label                   # label the set by hand (blind, resumable)
+    uv run rz-flow-eval label [--web]           # label the set by hand (blind, resumable)
     uv run rz-flow-eval run [--model M] [--input lead|full]   # one eval Run (eval.yml in CI)
     uv run rz-flow-eval compare RUN_A RUN_B [--samples N]     # A is the baseline
 
@@ -13,6 +13,7 @@ one). Only ``run`` calls Gemini: 100 requests on the production model.
 import argparse
 import asyncio
 import sys
+import webbrowser
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -25,8 +26,9 @@ from rz_flow.evals.build import (
     read_case_ids,
 )
 from rz_flow.evals.compare import compare_runs
+from rz_flow.evals.label_web import DEFAULT_PORT, make_server
 from rz_flow.evals.labels import label_cases, read_labels
-from rz_flow.evals.models import EvalInput, EvalRun
+from rz_flow.evals.models import EvalCase, EvalInput, EvalRun
 from rz_flow.evals.run import EvalRunRefusedError, format_outcome, run_eval
 from rz_flow.evals.store import TursoEvalStore
 from rz_flow.flow_config import load_flow_config
@@ -59,12 +61,29 @@ async def _build(store: TursoEvalStore, settings: Settings, seed: int) -> int:
     return 0
 
 
-async def _label(store: TursoEvalStore) -> int:
+async def _label(store: TursoEvalStore, web_port: int | None) -> int:
     cases = await store.cases(read_case_ids(CASES_PATH))
-    count = label_cases(cases, LABELS_PATH)
+    if web_port is None:
+        count = label_cases(cases, LABELS_PATH)
+        print(f"\n{count} labelled now", end="; ")
+    else:
+        _serve_labeller(cases, web_port)
     labelled = len(read_labels(LABELS_PATH))
-    print(f"\n{count} labelled now; {labelled} of {len(cases)} in {LABELS_PATH}")
+    print(f"{labelled} of {len(cases)} in {LABELS_PATH}")
     return 0
+
+
+def _serve_labeller(cases: list[EvalCase], port: int) -> None:
+    server = make_server(cases, LABELS_PATH, port=port)
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    print(f"Labelling at {url} (Ctrl+C here to stop)")
+    webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print()
+    finally:
+        server.server_close()
 
 
 async def _run(
@@ -119,7 +138,7 @@ async def _async_main(args: argparse.Namespace) -> int:
         if args.command == "build":
             return await _build(store, settings, args.seed)
         if args.command == "label":
-            return await _label(store)
+            return await _label(store, args.port if args.web else None)
         if args.command == "run":
             return await _run(store, settings, args.model, EvalInput(args.input))
         return await _compare(store, args.run_a, args.run_b, args.samples)
@@ -138,7 +157,9 @@ def main() -> None:
     build = commands.add_parser("build", help=f"Draw the set and write {CASES_PATH} (once)")
     build.add_argument("--seed", type=int, default=DEFAULT_SEED)
 
-    commands.add_parser("label", help=f"Label the set by hand into {LABELS_PATH}")
+    label = commands.add_parser("label", help=f"Label the set by hand into {LABELS_PATH}")
+    label.add_argument("--web", action="store_true", help="Label in the browser, not here")
+    label.add_argument("--port", type=int, default=DEFAULT_PORT, help="Port for --web")
 
     run = commands.add_parser("run", help="One eval Run (100 Gemini requests)")
     run.add_argument("--model", help="Gemini model; default: config.yaml pipeline.gemini_model")

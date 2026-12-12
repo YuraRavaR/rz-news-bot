@@ -23,6 +23,7 @@ uv run rz-flow --staging [--dry-run]            # staging channel + staging Turs
 uv run rz-flow --init-db [--staging]            # create/migrate tables and exit
 uv run rz-flow --digest [--dry-run] [--staging] # post the weekend Digest (digest.py) and exit
 uv run rz-flow --weekly-report [--dry-run] [--staging] # last week's report to the admin chat
+uv run rz-flow-eval build|label|compare        # the Eval set (evals/); an Eval Run goes through eval.yml
 ```
 
 Running the CLI needs a filled `.env` (see `.env.example`); set `APP_ENV=development` locally to suppress crash/quota alerts. Coverage must stay ≥ 70% (`fail_under`). Ruff enforces `ANN` (type annotations) in `src/` but not in `tests/`.
@@ -54,6 +55,8 @@ The Calendar (`city_calendar.py`, deliberately not `calendar.py`) is the city's 
 
 After the run, `main.py` sends `stats.alerts` and a run report to `TELEGRAM_ADMIN_CHAT_ID` and writes a GitHub step summary.
 
+The Eval set (`evals/` package, `rz-flow-eval`, decisions in #55) reads cases from `posts` and keeps its own Turso tables, `article_bodies` (meant for reuse by #79) and `eval_results` (per `run_id`). `evals/cases.txt` is written once and the Labels in `evals/labels.jsonl` refer to it, so a new draw orphans them. Committed files hold IDs and Labels only, because the repo is public. Labelling is blind: `EvalCase` carries no AI field. An Eval Run judges each case as of its `seen_at` (`evaluate(now=...)`); `input=full` passes `body_pl`, appended to today's prompt until #79 writes a full-text one.
+
 ### Retry/persistence semantics (the subtle part)
 
 - **Deferred: never persisted, so the article retries next run untouched:** every subclass of `DeferralError` (`errors.py`): `GeminiQuotaExhaustedError`, `GeminiUnavailableError` (5xx after retries), `GeminiResponseIncompleteError` (truncated JSON), `TelegramRateLimitedError` (429 asking for more than 60 s, or a second 429 after one wait), `TelegramUnreachableError` (connect error/timeout, pool timeout after a few attempts). These are not the article's fault. A Deferred Article whose Publishing record was already written gets it released (`release_publishing`): storage goes back to its state before the Run, attempt count included. Each one carries its run-report icon, message and `StopSignal`; `Pipeline` handles them all in one `except`. Early stops go through `Pipeline._stop_early`, and a new stop reason needs an entry in `_REMAINING_STOP_REASONS`.
@@ -69,7 +72,7 @@ After the run, `main.py` sends `stats.alerts` and a run report to `TELEGRAM_ADMI
 
 ### Adding a news source
 
-1. Create `sources/<site>.py` with a class that satisfies the `ScraperSource` protocol (`name`, `url`, `ID_PREFIX`, `slug(url)`, `async fetch(client, max_articles)`), with the HTML parsing in `parser.py`.
+1. Create `sources/<site>.py` with a class that satisfies the `ScraperSource` protocol (`name`, `url`, `ID_PREFIX`, `slug(url)`, `async fetch(client, max_articles)`, `async fetch_body(client, url)`), with the HTML parsing in `parser.py`.
 2. Give it a unique `ID_PREFIX`. Article IDs are stored as `<prefix>/<id>` (`rz24/…`, `rzn/…`) and serve as the dedup key, so changing a prefix re-posts everything from that source.
 3. Register it in `_SCRAPER_REGISTRY` in `sources/__init__.py`.
 4. Add an entry to `config.yaml`.
@@ -85,8 +88,8 @@ Talks to the Bot API directly through httpx, with no bot library. Messages use H
 ## Testing notes
 
 - HTTP is mocked with `respx`. `asyncio_mode = "auto"`, so async tests need no decorator.
-- `conftest.py` has an autouse fixture that sets tenacity's wait to zero on `GeminiAIFilter.evaluate`, `GeminiAIFilter.judge_calendar`, `TelegramPublisher._publish_reaching_telegram`, `scraper._fetch_one` and `city_calendar._fetch_day`. A new `@retry`-decorated function needs adding to that list, or its tests will sleep.
-- Parser tests run against frozen HTML in `tests/fixtures/`. When the daily canary workflow (`canary.yml`, `-m live`) fails, the site's markup changed: update the parser and refresh the fixtures from the live page (`tests/fixtures/calendar/` holds the Calendar's per-day JSON responses).
+- `conftest.py` has an autouse fixture that sets tenacity's wait to zero on `GeminiAIFilter.evaluate`, `GeminiAIFilter.judge_calendar`, `TelegramPublisher._publish_reaching_telegram`, `scraper._fetch_one`, `city_calendar._fetch_day` and `evals.build._fetch_body`. A new `@retry`-decorated function needs adding to that list, or its tests will sleep.
+- Parser tests run against frozen HTML in `tests/fixtures/`. When the daily canary workflow (`canary.yml`, `-m live`) fails, the site's markup changed: update the parser and refresh the fixtures from the live page (`tests/fixtures/article/` holds one Article page per Source, `tests/fixtures/calendar/` the Calendar's per-day JSON responses).
 - User-facing strings (posts, admin alerts) are in Ukrainian; logs and code are in English. Logging goes through structlog (`logger.bind(...)`, snake_case event names), with JSON output in CI and pretty output in a TTY.
 
 ## Agent skills

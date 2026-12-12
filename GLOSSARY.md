@@ -85,3 +85,17 @@ An Article that will not be processed again: Published, Skipped, Repeat, Unconfi
 
 **Run** (Запуск):
 One scheduled or manual pass over all Sources.
+
+## Evals
+
+**Eval set** (Набір для оцінки):
+About 100 stored AI-judged Articles, drawn once and labelled by hand, that measure how well the AI's judgement matches a person's. It over-represents Published Articles and borderline scores, so its numbers compare configurations with each other and do not estimate the Main channel's true precision.
+_Avoid_: test set, dataset, benchmark
+
+**Label** (Мітка):
+A person's answer for one case of the Eval set: worth posting (yes, no or unsure), is it an event, and its Event date. It is made blind, from the title, lead and body, without seeing the AI's answer. "Unsure" is left out of the metrics.
+_Avoid_: annotation, ground truth
+
+**Eval Run** (Оцінювальний запуск):
+One pass of the whole Eval set through the AI with a given model and input (the lead, or the lead with the body), started by hand. It posts nothing and changes no Article. At most one a day on the production model, never at the same time as a Run.
+_Avoid_: run (on its own, that is a Run over the Sources), test run

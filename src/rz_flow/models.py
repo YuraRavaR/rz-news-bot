@@ -17,6 +17,11 @@ logger = structlog.get_logger(__name__)
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
+def id_prefix(article_id: str) -> str:
+    """The Source's prefix of a stored Article ID (``rz24`` for ``rz24/…``); "" without one."""
+    return article_id.split("/", 1)[0] if "/" in article_id else ""
+
+
 class Category(StrEnum):
     IMPREZY = "imprezy"
     WIADOMOSCI = "wiadomosci"

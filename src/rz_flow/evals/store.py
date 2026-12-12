@@ -42,10 +42,10 @@ CREATE TABLE IF NOT EXISTS eval_results (
 );
 """
 
-# Published (Unconfirmed counts as Published) or Skipped. Repeats were never judged,
+# Posted (Unconfirmed counts as posted) or Skipped. Repeats were never judged,
 # Errors have no answer, and rows from before 2026-10-29 have no stored lead.
-_PUBLISHED = (Decision.POSTED.value, Decision.UNCONFIRMED.value)
-_ELIGIBLE = (*_PUBLISHED, Decision.SKIPPED.value)
+_POSTED = (Decision.POSTED.value, Decision.UNCONFIRMED.value)
+_ELIGIBLE = (*_POSTED, Decision.SKIPPED.value)
 
 _RESULT_COLUMNS = (
     "run_id, case_id, model, input, min_score, run_at, is_interesting, score, is_event, "
@@ -91,7 +91,7 @@ class TursoEvalStore:
         return [
             EvalCandidate(
                 id=r[0],
-                published=r[1] in _PUBLISHED,
+                posted=r[1] in _POSTED,
                 score=r[2],
                 is_event=_bool(r[3]),
                 has_lead=bool(r[4]),

@@ -1,122 +1,149 @@
 """The eval set's stratified sample, as decided in #55.
 
-Stored scores are bimodal: Skipped rows never score above 4 and Published rows never
+Stored scores are bimodal: Skipped rows never score above 4 and posted rows never
 below 7, so the borderline cases are the 4s and the 7s and the sample leans on them.
-It over-represents Published rows on purpose: its metrics compare configurations
-with each other and do not estimate the channel's true precision.
+It over-represents posted rows on purpose: its metrics compare configurations with
+each other and do not estimate the channel's true precision.
 
-- **Published, 40:** rz24 17, rzn 23. Every Published row without a lead and every
-  one scored 7 is in, and at least 15 are events.
+- **Posted (Unconfirmed included), 40:** rz24 17, rzn 23. Every posted row without a
+  lead and every one scored 7 is in (up to its Source's quota), and at least 15 are
+  events.
 - **Skipped, 60:** score 4: 23, score 3: 20, score 0–2: 17, each split evenly between
-  the Sources (rows without a lead in their natural share). Every Skipped event is in.
+  the Sources, with rows without a lead in their natural share of each cell. Every
+  Skipped event is in (up to its cell's share).
 
-The result is shuffled, so the labeller never sees which stratum a case came from.
+Each Article gets a draw key from the seed and its ID, and a stratum takes the
+lowest keys. So the draw does not depend on the candidates' order, and dropping one
+drawn case (its page is gone) swaps in the next one of the same stratum instead of
+redrawing the set. The result is ordered by another key, so the labeller never sees
+which stratum a case came from.
 """
 
-import random
+import hashlib
 from collections.abc import Callable, Iterable
+from enum import StrEnum
+
+import structlog
 
 from rz_flow.evals.models import EvalCandidate
+from rz_flow.sources.rzeszow24 import NajnowszeScraper
+from rz_flow.sources.rzeszow_news import RzeszowNewsScraper
 
-PUBLISHED_PER_SOURCE = {"rz24": 17, "rzn": 23}
-MIN_PUBLISHED_EVENTS = 15
-# Skipped rows per score bucket, from the highest bucket down
-SKIPPED_PER_BUCKET = {"4": 23, "3": 20, "0-2": 17}
+logger = structlog.get_logger(__name__)
 
 
-def _skipped_bucket(candidate: EvalCandidate) -> str | None:
+class ScoreBucket(StrEnum):
+    """The stored score of a Skipped row, as the sample groups it."""
+
+    HIGH = "4"
+    MIDDLE = "3"
+    LOW = "0-2"
+
+
+POSTED_PER_SOURCE = {NajnowszeScraper.ID_PREFIX: 17, RzeszowNewsScraper.ID_PREFIX: 23}
+MIN_POSTED_EVENTS = 15
+SKIPPED_PER_BUCKET = {ScoreBucket.HIGH: 23, ScoreBucket.MIDDLE: 20, ScoreBucket.LOW: 17}
+
+
+def score_bucket(candidate: EvalCandidate) -> ScoreBucket | None:
+    """None without a score; Skipped rows never score above 4, so 4 and up is HIGH."""
     score = candidate.score
     if score is None:
         return None
     if score >= 4:
-        return "4"
-    return "3" if score >= 3 else "0-2"
+        return ScoreBucket.HIGH
+    return ScoreBucket.MIDDLE if score >= 3 else ScoreBucket.LOW
 
 
-def _is_must_published(candidate: EvalCandidate) -> bool:
-    """No lead (judged on the title alone) or scored 7, the lowest Published score."""
+def _must_take_posted(candidate: EvalCandidate) -> bool:
+    """No lead (judged on the title alone) or scored 7, the lowest posted score."""
     return not candidate.has_lead or (candidate.score is not None and 7 <= candidate.score < 8)
 
 
-class _Picker:
-    """Draws distinct candidates, at random but reproducibly for one seed."""
+def _key(seed: int, purpose: str, article_id: str) -> str:
+    return hashlib.sha256(f"{seed}:{purpose}:{article_id}".encode()).hexdigest()
+
+
+class _Draw:
+    """The candidates drawn so far; each pick takes the lowest draw keys still free."""
 
     def __init__(self, seed: int) -> None:
-        self.rng = random.Random(seed)
+        self.seed = seed
         self.chosen: dict[str, EvalCandidate] = {}
 
-    def take(self, pool: Iterable[EvalCandidate], count: int) -> int:
-        """Take up to ``count`` not yet chosen from ``pool``; how many it took."""
-        free = sorted((c for c in pool if c.id not in self.chosen), key=lambda c: c.id)
-        taken = self.rng.sample(free, min(count, len(free))) if count > 0 else []
-        self.chosen.update((c.id, c) for c in taken)
-        return len(taken)
+    def ranked(self, pool: Iterable[EvalCandidate]) -> list[EvalCandidate]:
+        free = (c for c in pool if c.id not in self.chosen)
+        return sorted(free, key=lambda c: _key(self.seed, "draw", c.id))
+
+    def take(self, pool: Iterable[EvalCandidate], count: int) -> None:
+        for candidate in self.ranked(pool)[: max(count, 0)]:
+            self.chosen[candidate.id] = candidate
 
     def count(self, where: Callable[[EvalCandidate], bool]) -> int:
         return sum(1 for c in self.chosen.values() if where(c))
 
+    def count_in(self, pool: Iterable[EvalCandidate]) -> int:
+        return sum(1 for c in pool if c.id in self.chosen)
 
-def _pick_published(picker: _Picker, published: list[EvalCandidate]) -> None:
-    def of(prefix: str) -> list[EvalCandidate]:
-        return [c for c in published if c.prefix == prefix]
 
-    picker.take([c for c in published if _is_must_published(c)], len(published))
+def _draw_posted(draw: _Draw, posted: list[EvalCandidate]) -> None:
+    def from_source(prefix: str) -> list[EvalCandidate]:
+        return [c for c in posted if c.prefix == prefix]
 
-    def room(prefix: str) -> int:
-        return PUBLISHED_PER_SOURCE[prefix] - picker.count(
-            lambda c: c.published and c.prefix == prefix
-        )
+    def room_left(prefix: str) -> int:
+        taken = draw.count(lambda c: c.posted and c.prefix == prefix)
+        return POSTED_PER_SOURCE[prefix] - taken
+
+    for prefix in POSTED_PER_SOURCE:
+        must = [c for c in from_source(prefix) if _must_take_posted(c)]
+        if len(must) > room_left(prefix):
+            logger.warning("eval_sample_must_capped", source=prefix, must=len(must))
+        draw.take(must, room_left(prefix))
 
     # Events next, wherever a Source still has room, until there are enough
-    events = sorted(
-        (c for c in published if c.is_event and c.prefix in PUBLISHED_PER_SOURCE),
-        key=lambda c: c.id,
-    )
-    picker.rng.shuffle(events)
-    for event in events:
-        if picker.count(lambda c: c.published and bool(c.is_event)) >= MIN_PUBLISHED_EVENTS:
+    for event in draw.ranked(c for c in posted if c.is_event):
+        if draw.count(lambda c: c.posted and bool(c.is_event)) >= MIN_POSTED_EVENTS:
             break
-        if event.id not in picker.chosen and room(event.prefix) > 0:
-            picker.take([event], 1)
+        if room_left(event.prefix) > 0:
+            draw.take([event], 1)
 
-    for prefix in PUBLISHED_PER_SOURCE:
-        picker.take(of(prefix), room(prefix))
+    for prefix in POSTED_PER_SOURCE:
+        draw.take(from_source(prefix), room_left(prefix))
     # A Source short of rows leaves its share to the other one
-    total = sum(PUBLISHED_PER_SOURCE.values())
-    picker.take(published, total - picker.count(lambda c: c.published))
+    draw.take(posted, sum(POSTED_PER_SOURCE.values()) - draw.count(lambda c: c.posted))
 
 
-def _pick_skipped(picker: _Picker, skipped: list[EvalCandidate]) -> None:
-    def taken(bucket: str, source: str | None = None) -> int:
-        return picker.count(
-            lambda c: (
-                not c.published
-                and _skipped_bucket(c) == bucket
-                and (source is None or c.prefix == source)
-            )
-        )
-
-    picker.take([c for c in skipped if c.is_event], len(skipped))
-    sources = list(PUBLISHED_PER_SOURCE)
-    for bucket, quota in SKIPPED_PER_BUCKET.items():
-        in_bucket = [c for c in skipped if _skipped_bucket(c) == bucket]
-        # An odd quota's extra case goes to a Source drawn at random
-        first = picker.rng.choice(sources)
-        for source in sources:
-            share = quota // 2 + (quota % 2 if source == first else 0)
-            picker.take([c for c in in_bucket if c.prefix == source], share - taken(bucket, source))
-        # A short cell is filled from the other Source in the same bucket
-        picker.take(in_bucket, quota - taken(bucket))
+def _draw_skipped_bucket(
+    draw: _Draw, bucket: ScoreBucket, quota: int, skipped: list[EvalCandidate]
+) -> None:
+    in_bucket = [c for c in skipped if score_bucket(c) == bucket]
+    sources = sorted(POSTED_PER_SOURCE)
+    # An odd quota's extra case goes to a Source chosen by the seed
+    extra_to = min(sources, key=lambda s: _key(draw.seed, f"extra:{bucket}", s))
+    for source in sources:
+        share = quota // 2 + (quota % 2 if source == extra_to else 0)
+        cell = [c for c in in_bucket if c.prefix == source]
+        if not cell:
+            continue
+        draw.take([c for c in cell if c.is_event], share)
+        without_lead = [c for c in cell if not c.has_lead]
+        natural = round(share * len(without_lead) / len(cell))
+        draw.take(without_lead, natural - draw.count_in(without_lead))
+        draw.take([c for c in cell if c.has_lead], share - draw.count_in(cell))
+        draw.take(cell, share - draw.count_in(cell))
+    # A short cell is filled from the other Source in the same bucket
+    draw.take(in_bucket, quota - draw.count_in(in_bucket))
 
 
 def sample_cases(candidates: list[EvalCandidate], seed: int) -> list[str]:
-    """The IDs of the eval set's cases, shuffled. The same candidates and seed give the
-    same list, whatever their order. With too few candidates a stratum takes what
-    there is.
+    """The IDs of the eval set's cases, in labelling order. The same candidates and
+    seed give the same list, whatever their order. With too few candidates a stratum
+    takes what there is.
     """
-    picker = _Picker(seed)
-    _pick_published(picker, [c for c in candidates if c.published])
-    _pick_skipped(picker, [c for c in candidates if not c.published])
-    ids = sorted(picker.chosen)
-    picker.rng.shuffle(ids)
-    return ids
+    known = [c for c in candidates if c.prefix in POSTED_PER_SOURCE]
+    draw = _Draw(seed)
+    _draw_posted(draw, [c for c in known if c.posted])
+    skipped = [c for c in known if not c.posted]
+    for bucket, quota in SKIPPED_PER_BUCKET.items():
+        _draw_skipped_bucket(draw, bucket, quota, skipped)
+    return sorted(draw.chosen, key=lambda article_id: _key(seed, "order", article_id))

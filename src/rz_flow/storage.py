@@ -31,6 +31,7 @@ from rz_flow.models import (
     PostRecord,
     PriorRecord,
     UnconfirmedArticle,
+    id_prefix,
 )
 
 # ── SQL DDL ───────────────────────────────────────────────────────────────────
@@ -775,8 +776,7 @@ class InMemoryStorage:
         for r in self._records.values():
             if not start <= r.seen_at < end:
                 continue
-            prefix = r.id.split("/", 1)[0] if "/" in r.id else ""
-            by_outcome = counts.by_prefix.setdefault(prefix, {})
+            by_outcome = counts.by_prefix.setdefault(id_prefix(r.id), {})
             by_outcome[r.decision] = by_outcome.get(r.decision, 0) + 1
             if r.decision == Decision.POSTED and r.is_event:
                 counts.events_posted += 1

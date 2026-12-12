@@ -87,10 +87,10 @@ class TestEligibleCandidates:
 
         assert candidates == {
             "rz24/posted": EvalCandidate(
-                id="rz24/posted", published=True, score=8.0, is_event=True, has_lead=True
+                id="rz24/posted", posted=True, score=8.0, is_event=True, has_lead=True
             ),
             "rzn/skipped": EvalCandidate(
-                id="rzn/skipped", published=False, score=3.0, is_event=False, has_lead=False
+                id="rzn/skipped", posted=False, score=3.0, is_event=False, has_lead=False
             ),
         }
 
@@ -103,7 +103,7 @@ class TestEligibleCandidates:
         [candidate] = await store.eligible_candidates()
 
         assert candidate.id == "rzn/lost"
-        assert candidate.published is True
+        assert candidate.posted is True
 
     async def test_repeats_errors_and_rows_without_a_lead_column_are_not_eligible(
         self, posts: TursoStorage, store: TursoEvalStore
@@ -120,7 +120,7 @@ class TestEligibleCandidates:
 
     def test_candidate_knows_its_source_prefix(self) -> None:
         candidate = EvalCandidate(
-            id="rz24/abc", published=True, score=8, is_event=False, has_lead=True
+            id="rz24/abc", posted=True, score=8, is_event=False, has_lead=True
         )
 
         assert candidate.prefix == "rz24"

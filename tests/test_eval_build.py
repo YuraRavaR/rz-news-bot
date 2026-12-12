@@ -8,6 +8,7 @@ import pytest
 import respx
 
 from rz_flow.evals.build import SetExistsError, build_set, read_case_ids
+from rz_flow.evals.sampling import sample_cases
 from rz_flow.evals.store import TursoEvalStore
 from rz_flow.models import AIDecision, Article, Category, CategoryTag, Decision
 from rz_flow.storage import TursoStorage
@@ -134,3 +135,48 @@ def test_case_ids_are_read_in_order_skipping_blank_lines(tmp_path: pathlib.Path)
     path.write_text("rzn/b\n\nrz24/a\n", encoding="utf-8")
 
     assert read_case_ids(path) == ["rzn/b", "rz24/a"]
+
+
+async def test_an_excluded_case_is_replaced_from_its_stratum(tmp_path: pathlib.Path) -> None:
+    db = f"file:{tmp_path / 'many.db'}"
+    posts = TursoStorage(database_url=db, auth_token="")
+    await posts.init()
+    for n in range(25):
+        article = Article(
+            id=f"rzn/artykul-{n}",
+            url=f"https://rzeszow-news.pl/artykul-{n}/",
+            category=Category.WIADOMOSCI,
+            title_pl="T",
+            summary_pl="L",
+        )
+        decision = AIDecision(
+            is_interesting=False,
+            is_event=False,
+            score=3,
+            category_tag=CategoryTag.OTHER,
+            ua_title="Т",
+            ua_summary="О",
+            reason="r",
+        )
+        await posts.save_decision(article, Decision.SKIPPED, decision)
+    await posts.close()
+    store = TursoEvalStore(database_url=db, auth_token="")
+    await store.init()
+    first_draw = sample_cases(await store.eligible_candidates(), seed=1)
+    gone = first_draw[0]
+
+    with respx.mock:
+        # respx matches routes in the order they were added
+        respx.get(f"https://rzeszow-news.pl/{gone.removeprefix('rzn/')}/").respond(404)
+        respx.get(url__regex=r"https://rzeszow-news\.pl/.*").respond(
+            200, text=_page("rzeszow_news_article.html")
+        )
+        async with httpx.AsyncClient() as client:
+            report = await build_set(store, client, tmp_path / "cases.txt", seed=1, sleep=_no_sleep)
+    await store.close()
+
+    assert len(first_draw) == 20
+    assert len(report.kept) == 20
+    assert gone in report.excluded
+    assert gone not in report.kept
+    assert read_case_ids(tmp_path / "cases.txt") == report.kept

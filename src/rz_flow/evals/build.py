@@ -2,8 +2,8 @@
 
 The cases file (``evals/cases.txt``) lists the set's Article IDs, one per line, in
 the shuffled order the labeller walks. It is written once: labels refer to it, so an
-existing file is never replaced. A case whose page is gone, or holds no body text,
-is left out; so is one still unreachable after a few attempts.
+existing file is never replaced. A case whose page is gone, holds no body text or
+stays unreachable after a few attempts is replaced by the next one of its stratum.
 """
 
 import asyncio
@@ -15,8 +15,10 @@ import httpx
 import structlog
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
+from rz_flow.evals.models import EvalCase
 from rz_flow.evals.sampling import sample_cases
 from rz_flow.evals.store import TursoEvalStore
+from rz_flow.models import id_prefix
 from rz_flow.parser import ArticleBodyParseError
 from rz_flow.sources import ArticleGoneError, ScraperSource, sources_by_prefix
 
@@ -54,6 +56,29 @@ async def _fetch_body(source: ScraperSource, client: httpx.AsyncClient, url: str
     return await source.fetch_body(client, url)
 
 
+async def _fetch_and_store(
+    store: TursoEvalStore,
+    client: httpx.AsyncClient,
+    sources: dict[str, ScraperSource],
+    case: EvalCase,
+) -> str | None:
+    """Fetch the case's body and store it; why it cannot be a case, or None."""
+    source = sources.get(id_prefix(case.id))
+    if source is None:
+        return "no Source has this ID prefix"
+    try:
+        body = await _fetch_body(source, client, case.url)
+    except ArticleGoneError as exc:
+        return f"page gone: {exc}"
+    except ArticleBodyParseError as exc:
+        return f"no body: {exc}"
+    except httpx.HTTPError as exc:
+        return f"unreachable: {type(exc).__name__}: {exc}"
+    await store.save_body(case.id, body)
+    logger.info("eval_case_body_stored", case_id=case.id, chars=len(body))
+    return None
+
+
 async def build_set(
     store: TursoEvalStore,
     client: httpx.AsyncClient,
@@ -62,7 +87,11 @@ async def build_set(
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> BuildReport:
     """Draw the set from the eligible rows, store each case's body and write the
-    cases file with the cases that have one.
+    cases file.
+
+    A case without a body is excluded and the set is drawn again without it, which
+    swaps in the next case of the same stratum; this repeats until every drawn case
+    has a body or the stratum runs out.
 
     Raises:
         SetExistsError: the cases file exists already.
@@ -70,31 +99,27 @@ async def build_set(
     if cases_path.exists():
         raise SetExistsError(f"{cases_path} exists; the set is drawn only once")
 
-    ids = sample_cases(await store.eligible_candidates(), seed)
+    candidates = await store.eligible_candidates()
     sources = sources_by_prefix()
     report = BuildReport()
-    for number, case in enumerate(await store.cases(ids)):
-        if number:
-            await sleep(_PAGE_PAUSE_SECONDS)
-        log = logger.bind(case_id=case.id, url=case.url)
-        source = sources.get(case.id.split("/", 1)[0])
-        if source is None:
-            report.excluded[case.id] = "no Source has this ID prefix"
-            continue
-        try:
-            body = await _fetch_body(source, client, case.url)
-        except ArticleGoneError as exc:
-            report.excluded[case.id] = f"page gone: {exc}"
-        except ArticleBodyParseError as exc:
-            report.excluded[case.id] = f"no body: {exc}"
-        except httpx.HTTPError as exc:
-            report.excluded[case.id] = f"unreachable: {type(exc).__name__}: {exc}"
-        else:
-            await store.save_body(case.id, body)
-            report.kept.append(case.id)
-            log.info("eval_case_body_stored", chars=len(body))
-            continue
-        log.warning("eval_case_excluded", reason=report.excluded[case.id])
+    stored: set[str] = set()
+    fetched_any = False
+    while True:
+        drawn = sample_cases([c for c in candidates if c.id not in report.excluded], seed)
+        to_fetch = [i for i in drawn if i not in stored]
+        if not to_fetch:
+            break
+        for case in await store.cases(to_fetch):
+            if fetched_any:
+                await sleep(_PAGE_PAUSE_SECONDS)
+            fetched_any = True
+            reason = await _fetch_and_store(store, client, sources, case)
+            if reason is None:
+                stored.add(case.id)
+            else:
+                report.excluded[case.id] = reason
+                logger.warning("eval_case_excluded", case_id=case.id, reason=reason)
+    report.kept = drawn
 
     cases_path.parent.mkdir(parents=True, exist_ok=True)
     cases_path.write_text("".join(f"{case_id}\n" for case_id in report.kept), encoding="utf-8")

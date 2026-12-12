@@ -5,7 +5,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel
 
-from rz_flow.models import Category
+from rz_flow.models import Category, id_prefix
 
 
 class EvalInput(StrEnum):
@@ -23,8 +23,9 @@ class EvalCandidate(BaseModel):
     """
 
     id: str
-    # Published or Unconfirmed; otherwise Skipped
-    published: bool
+    # Posted, or Unconfirmed (counted as posted: its Post may be in the Channel);
+    # otherwise Skipped
+    posted: bool
     # None for an Unconfirmed row written before the AI's answer was stored
     score: float | None
     is_event: bool | None
@@ -34,7 +35,7 @@ class EvalCandidate(BaseModel):
     @property
     def prefix(self) -> str:
         """The Source's ID prefix (``rz24``)."""
-        return self.id.split("/", 1)[0]
+        return id_prefix(self.id)
 
 
 class EvalCase(BaseModel):

@@ -1,0 +1,76 @@
+name: Rz-Flow Eval Run
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+# The eval Run reads the set (evals/cases.txt) and writes eval_results to Turso.
+permissions:
+  contents: read
+
+# Started by hand only (#55): one eval Run is 100 Gemini requests. On the production
+# model it is refused when that model already had one today (UTC).
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Gemini model (empty = config.yaml pipeline.gemini_model)"
+        required: false
+        default: ""
+        type: string
+      input:
+        description: "What the AI sees: lead (title + lead, as in production) or full (+ body)"
+        required: true
+        default: "lead"
+        type: choice
+        options:
+          - "lead"
+          - "full"
+
+# Same group as production Runs: Gemini's per-minute limit is shared per project, so
+# an eval Run must never overlap a Run. Accepted risk, as in digest-and-report.yml: a
+# group holds one running and one pending job, so a pending eval Run is cancelled when
+# a Run queues behind it.
+concurrency:
+  group: publish-prod
+  cancel-in-progress: false
+
+jobs:
+  eval:
+    name: Eval Run
+    runs-on: ubuntu-latest
+    # 100 cases 7 s apart take about 12 minutes; retries after 429/503 add a few more
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.11.8"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --no-dev --frozen
+
+      - name: Run the eval set
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          # Not used by an eval Run, but required by the settings
+          TELEGRAM_BOT_TOKEN: "dummy"
+          TELEGRAM_CHANNEL_ID: "dummy"
+          MODEL: ${{ inputs.model }}
+          INPUT: ${{ inputs.input }}
+        run: |
+          if [ -n "$MODEL" ]; then
+            uv run --no-dev rz-flow-eval run --input "$INPUT" --model "$MODEL"
+          else
+            uv run --no-dev rz-flow-eval run --input "$INPUT"
+          fi

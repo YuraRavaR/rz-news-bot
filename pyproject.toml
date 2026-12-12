@@ -22,6 +22,7 @@ dependencies = [
 
 [project.scripts]
 rz-flow = "rz_flow.main:main"
+rz-flow-eval = "rz_flow.evals.cli:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -90,6 +91,7 @@ branch = true
 fail_under = 70
 omit = [
     "src/rz_flow/main.py",   # entry point, tested via integration
+    "src/rz_flow/evals/cli.py",   # entry point; its steps are tested on their own
 ]
 exclude_lines = [
     "pragma: no cover",

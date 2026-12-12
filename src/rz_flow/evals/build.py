@@ -2,8 +2,10 @@
 
 The cases file (``evals/cases.txt``) lists the set's Article IDs, one per line, in
 the shuffled order the labeller walks. It is written once: labels refer to it, so an
-existing file is never replaced. A case whose page is gone, holds no body text or
-stays unreachable after a few attempts is replaced by the next one of its stratum.
+existing file is never replaced. A case whose page is gone or holds no body text is
+replaced by the next one of its stratum. A page still unreachable after a few attempts
+(a network fault, a Cloudflare challenge) stops the build instead, so a passing fault
+never changes the set: run it again, and the bodies already stored are reused.
 """
 
 import asyncio
@@ -30,6 +32,10 @@ _PAGE_PAUSE_SECONDS = 1.0
 
 class SetExistsError(Exception):
     """The cases file already exists; delete it on purpose to draw a new set."""
+
+
+class SetBuildInterruptedError(Exception):
+    """A page could not be reached; nothing was written, so run the build again."""
 
 
 @dataclass
@@ -62,7 +68,11 @@ async def _fetch_and_store(
     sources: dict[str, ScraperSource],
     case: EvalCase,
 ) -> str | None:
-    """Fetch the case's body and store it; why it cannot be a case, or None."""
+    """Fetch the case's body and store it; why it cannot be a case, or None.
+
+    Raises:
+        SetBuildInterruptedError: the page could not be reached.
+    """
     source = sources.get(id_prefix(case.id))
     if source is None:
         return "no Source has this ID prefix"
@@ -73,7 +83,10 @@ async def _fetch_and_store(
     except ArticleBodyParseError as exc:
         return f"no body: {exc}"
     except httpx.HTTPError as exc:
-        return f"unreachable: {type(exc).__name__}: {exc}"
+        raise SetBuildInterruptedError(
+            f"{case.id} unreachable ({type(exc).__name__}: {exc}); nothing written, "
+            "run the build again"
+        ) from exc
     await store.save_body(case.id, body)
     logger.info("eval_case_body_stored", case_id=case.id, chars=len(body))
     return None
@@ -91,10 +104,11 @@ async def build_set(
 
     A case without a body is excluded and the set is drawn again without it, which
     swaps in the next case of the same stratum; this repeats until every drawn case
-    has a body or the stratum runs out.
+    has a body or the stratum runs out. A body stored by an earlier build is reused.
 
     Raises:
         SetExistsError: the cases file exists already.
+        SetBuildInterruptedError: a page could not be reached; nothing was written.
     """
     if cases_path.exists():
         raise SetExistsError(f"{cases_path} exists; the set is drawn only once")
@@ -106,19 +120,27 @@ async def build_set(
     fetched_any = False
     while True:
         drawn = sample_cases([c for c in candidates if c.id not in report.excluded], seed)
-        to_fetch = [i for i in drawn if i not in stored]
-        if not to_fetch:
+        to_check = [i for i in drawn if i not in stored]
+        if not to_check:
             break
-        for case in await store.cases(to_fetch):
-            if fetched_any:
-                await sleep(_PAGE_PAUSE_SECONDS)
-            fetched_any = True
-            reason = await _fetch_and_store(store, client, sources, case)
-            if reason is None:
-                stored.add(case.id)
+        cases = {c.id: c for c in await store.cases(to_check)}
+        for case_id in to_check:
+            case = cases.get(case_id)
+            if case is not None and case.body_pl:
+                stored.add(case_id)
+                continue
+            if case is None:
+                reason: str | None = "not in posts"
             else:
-                report.excluded[case.id] = reason
-                logger.warning("eval_case_excluded", case_id=case.id, reason=reason)
+                if fetched_any:
+                    await sleep(_PAGE_PAUSE_SECONDS)
+                fetched_any = True
+                reason = await _fetch_and_store(store, client, sources, case)
+            if reason is None:
+                stored.add(case_id)
+            else:
+                report.excluded[case_id] = reason
+                logger.warning("eval_case_excluded", case_id=case_id, reason=reason)
     report.kept = drawn
 
     cases_path.parent.mkdir(parents=True, exist_ok=True)

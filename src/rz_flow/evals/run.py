@@ -165,5 +165,9 @@ def format_outcome(outcome: EvalRunOutcome) -> str:
             f"Stopped by the Gemini daily quota at case {outcome.stopped_at}; "
             "the cases after it have no result"
         )
-    lines += [f"  failed {case_id}: {error}" for case_id, error in outcome.failed.items()]
+    lines += [
+        f"  failed {case_id}: {error}"
+        for case_id, error in outcome.failed.items()
+        if case_id != outcome.stopped_at
+    ]
     return "\n".join(lines)

@@ -7,7 +7,13 @@ import httpx
 import pytest
 import respx
 
-from rz_flow.evals.build import SetExistsError, build_set, read_case_ids
+from rz_flow.evals.build import (
+    SetBuildInterruptedError,
+    SetExistsError,
+    build_set,
+    read_case_ids,
+)
+from rz_flow.evals.models import EvalCandidate
 from rz_flow.evals.sampling import sample_cases
 from rz_flow.evals.store import TursoEvalStore
 from rz_flow.models import AIDecision, Article, Category, CategoryTag, Decision
@@ -103,17 +109,77 @@ async def test_gone_and_bodiless_pages_are_excluded_with_their_reason(
 
 
 @respx.mock
-async def test_unreachable_page_is_retried_then_excluded(
+async def test_an_unreachable_page_stops_the_build_without_a_cases_file(
+    store: TursoEvalStore, tmp_path: pathlib.Path
+) -> None:
+    """A passing network fault (or a Cloudflare challenge) must not change the set for
+    good: the build stops and is run again.
+    """
+    _mock_pages(respx.mock)
+    unreachable = respx.mock.get(_RZN_URL).mock(side_effect=httpx.ConnectError("refused"))
+    cases_path = tmp_path / "cases.txt"
+
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(SetBuildInterruptedError, match="ConnectError"):
+            await build_set(store, client, cases_path, seed=1, sleep=_no_sleep)
+
+    assert unreachable.call_count == 3
+    assert not cases_path.exists()
+
+
+@respx.mock
+async def test_a_blocked_page_stops_the_build(
     store: TursoEvalStore, tmp_path: pathlib.Path
 ) -> None:
     _mock_pages(respx.mock)
-    unreachable = respx.mock.get(_RZN_URL).mock(side_effect=httpx.ConnectError("refused"))
+    respx.mock.get(_RZ24_URL).respond(403, text="Just a moment...")
+
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(SetBuildInterruptedError, match="403"):
+            await build_set(store, client, tmp_path / "cases.txt", seed=1, sleep=_no_sleep)
+
+
+@respx.mock
+async def test_a_stored_body_is_not_fetched_again(
+    store: TursoEvalStore, tmp_path: pathlib.Path
+) -> None:
+    """Running the build again after a stop reuses the bodies it already stored."""
+    _mock_pages(respx.mock)
+    await store.save_body("rz24/4pzNQRy1ASNfHhJmTud2", "Tekst zapisany wcześniej.")
+    rz24_page = respx.mock.get(_RZ24_URL).respond(200, text=_page("rzeszow24_article.html"))
 
     async with httpx.AsyncClient() as client:
         report = await build_set(store, client, tmp_path / "cases.txt", seed=1, sleep=_no_sleep)
 
-    assert unreachable.call_count == 3
-    assert "ConnectError" in report.excluded["rzn/spowiedz-przedswiateczna-w-rzeszowie"]
+    assert rz24_page.call_count == 0
+    assert "rz24/4pzNQRy1ASNfHhJmTud2" in report.kept
+
+
+class _StoreWithAPhantom(TursoEvalStore):
+    """A candidate whose row is gone from posts by the time its case is read."""
+
+    async def eligible_candidates(self) -> list[EvalCandidate]:
+        phantom = EvalCandidate(
+            id="rzn/zniknal", posted=False, score=3, is_event=False, has_lead=True
+        )
+        return [*await super().eligible_candidates(), phantom]
+
+
+@respx.mock
+async def test_a_case_missing_from_posts_is_excluded(tmp_path: pathlib.Path) -> None:
+    _mock_pages(respx.mock)
+    db = f"file:{tmp_path / 'eval.db'}"
+    posts = TursoStorage(database_url=db, auth_token="")
+    await posts.init()
+    await posts.close()
+    store = _StoreWithAPhantom(database_url=db, auth_token="")
+
+    async with httpx.AsyncClient() as client:
+        report = await build_set(store, client, tmp_path / "cases.txt", seed=1, sleep=_no_sleep)
+    await store.close()
+
+    assert report.kept == []
+    assert report.excluded == {"rzn/zniknal": "not in posts"}
 
 
 async def test_an_existing_set_is_never_rebuilt(

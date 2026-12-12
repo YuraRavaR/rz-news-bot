@@ -8,7 +8,8 @@ permissions:
   contents: read
 
 # Started by hand only (#55): one eval Run is 100 Gemini requests. On the production
-# model it is refused when that model already had one today (UTC).
+# model it is refused when that model already had one this quota day (from midnight
+# Pacific, when Gemini's daily requests reset).
 on:
   workflow_dispatch:
     inputs:
@@ -18,7 +19,7 @@ on:
         default: ""
         type: string
       input:
-        description: "What the AI sees: lead (title + lead, as in production) or full (+ body)"
+        description: "What the AI sees: lead (title + lead, as in production) or full (title + full text)"
         required: true
         default: "lead"
         type: choice

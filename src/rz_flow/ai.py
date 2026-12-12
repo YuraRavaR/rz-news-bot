@@ -46,6 +46,7 @@ from rz_flow.models import (
     CategoryTag,
     DatedEvent,
     StopSignal,
+    full_text_holds_lead,
 )
 
 logger = structlog.get_logger(__name__)
@@ -254,11 +255,24 @@ _USER_PROMPT_TEMPLATE = """Дата запуску: {run_date}
 
 _LEAD_TEMPLATE = "Лід-абзац (польською): {summary}"
 
-# input=full in an eval Run (#55): the full text takes the lead's place, since on both
-# Sources the lead is its start. The cap keeps a long feature within the input the
-# free tier comfortably allows (see #79)
+# input=full in an eval Run (#55): the full text takes the lead's place when it starts
+# with the lead, as it does on both Sources; otherwise both are sent. The cap keeps a
+# long feature within the input the free tier comfortably allows (see #79)
 _FULL_TEXT_TEMPLATE = "Повний текст (польською):\n{body}"
 MAX_BODY_CHARS = 8000
+
+
+def _article_text(article: Article, body_pl: str | None) -> str:
+    """The prompt's lead line, or the full text in its place (with the lead before it
+    when the full text does not start with it).
+    """
+    lead = _LEAD_TEMPLATE.format(summary=article.summary_pl or "(немає)")
+    if not body_pl:
+        return lead
+    full_text = _FULL_TEXT_TEMPLATE.format(body=body_pl[:MAX_BODY_CHARS])
+    if full_text_holds_lead(article.summary_pl, body_pl):
+        return full_text
+    return f"{lead}\n{full_text}"
 
 
 # Relative dates in Polish Articles ("w sobotę") are meant from the city's point of view
@@ -473,8 +487,8 @@ class GeminiAIFilter:
         """Send article to Gemini for evaluation and translation.
 
         ``body_pl``, the Article's full text, goes into the prompt in place of the lead
-        (which is its start), cut to ``MAX_BODY_CHARS``. ``now`` replaces the clock as
-        the Run date that relative dates resolve against.
+        when it starts with it (after it otherwise), cut to ``MAX_BODY_CHARS``.
+        ``now`` replaces the clock as the Run date that relative dates resolve against.
 
         Raises:
             GeminiQuotaExhaustedError: daily quota is 0 — stop the pipeline.
@@ -487,11 +501,7 @@ class GeminiAIFilter:
             run_date=_format_run_date(now or self._now()),
             category=article.category.value,
             title=article.title_pl,
-            text=(
-                _FULL_TEXT_TEMPLATE.format(body=body_pl[:MAX_BODY_CHARS])
-                if body_pl
-                else _LEAD_TEMPLATE.format(summary=article.summary_pl or "(немає)")
-            ),
+            text=_article_text(article, body_pl),
         )
         raw_text = await self._generate(
             user_content,

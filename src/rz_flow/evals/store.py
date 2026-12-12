@@ -9,11 +9,11 @@ TursoStorage.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 
 from rz_flow.evals.models import EvalCandidate, EvalCase, EvalInput, EvalResult, EvalRun
 from rz_flow.models import Category, Decision
-from rz_flow.storage import EVAL_TABLES, TursoClient, iso_or_none
+from rz_flow.storage import TursoClient, create_eval_tables, iso_or_none
 
 # Posted (Unconfirmed counts as posted) or Skipped. Repeats were never judged,
 # Errors have no answer, and rows from before 2026-10-29 have no stored lead.
@@ -28,10 +28,6 @@ _RESULT_COLUMNS = (
 
 def _bool(value: int | None) -> bool | None:
     return None if value is None else bool(value)
-
-
-def _date(value: str | None) -> date | None:
-    return date.fromisoformat(value) if value else None
 
 
 def _int(value: bool | None) -> int | None:
@@ -71,8 +67,7 @@ class TursoEvalStore:
 
     async def init(self) -> None:
         """Create the eval tables when missing; ``posts`` is the Runs' own."""
-        for ddl in EVAL_TABLES:
-            await self._client.execute(ddl)
+        await create_eval_tables(self._client)
 
     async def eligible_candidates(self) -> list[EvalCandidate]:
         """Every row the eval set may draw from, by ID."""

@@ -551,10 +551,29 @@ class TestEventDates:
         assert "2026-12-13" not in contents
 
     @patch("rz_flow.ai.genai.Client")
-    async def test_full_text_takes_the_place_of_the_lead(self, mock_client_cls: MagicMock) -> None:
-        """The lead is the start of the full text on both Sources, so the prompt holds it
-        once: inside the full text.
-        """
+    async def test_full_text_that_opens_with_the_lead_takes_its_place(
+        self, mock_client_cls: MagicMock
+    ) -> None:
+        """The listed lead is usually the start of the full text: it is sent once."""
+        mock_client = MagicMock()
+        mock_client_cls.return_value = mock_client
+        mock_client.aio.models.generate_content = AsyncMock(
+            return_value=_make_gemini_response(VALID_AI_RESPONSE)
+        )
+        article = _make_article()
+        body = f"{article.summary_pl} Dalszy ciąg.\n\nDrugi akapit."
+
+        await GeminiAIFilter(api_key="fake-key").evaluate(article, body_pl=body)
+
+        contents = mock_client.aio.models.generate_content.call_args.kwargs["contents"]
+        assert f"Повний текст (польською):\n{body}" in contents
+        assert contents.count(article.summary_pl) == 1
+        assert "Лід-абзац" not in contents
+
+    @patch("rz_flow.ai.genai.Client")
+    async def test_a_lead_the_full_text_lacks_is_kept_before_it(
+        self, mock_client_cls: MagicMock
+    ) -> None:
         mock_client = MagicMock()
         mock_client_cls.return_value = mock_client
         mock_client.aio.models.generate_content = AsyncMock(
@@ -562,15 +581,11 @@ class TestEventDates:
         )
         article = _make_article()
 
-        await GeminiAIFilter(api_key="fake-key").evaluate(
-            article, body_pl="Pierwszy akapit.\n\nDrugi akapit."
-        )
+        await GeminiAIFilter(api_key="fake-key").evaluate(article, body_pl="Pierwszy akapit.")
 
         contents = mock_client.aio.models.generate_content.call_args.kwargs["contents"]
-        assert "Повний текст (польською):\nPierwszy akapit.\n\nDrugi akapit." in contents
-        assert article.summary_pl not in contents
-        assert "Лід-абзац" not in contents
-        assert contents.index(article.title_pl) < contents.index("Pierwszy akapit.")
+        lead_line = f"Лід-абзац (польською): {article.summary_pl}"
+        assert contents.index(lead_line) < contents.index("Повний текст (польською):")
 
     @patch("rz_flow.ai.genai.Client")
     async def test_long_body_is_cut_to_8000_characters(self, mock_client_cls: MagicMock) -> None:

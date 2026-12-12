@@ -8,7 +8,7 @@ import pytest
 
 from rz_flow.ai import GeminiQuotaExhaustedError, GeminiResponseIncompleteError
 from rz_flow.evals.models import EvalInput, EvalRun
-from rz_flow.evals.run import EvalRunOutcome, EvalRunRefusedError, run_eval
+from rz_flow.evals.run import EvalRunOutcome, EvalRunRefusedError, format_outcome, run_eval
 from rz_flow.evals.store import TursoEvalStore
 from rz_flow.models import AIDecision, Article, Category, CategoryTag, Decision
 from rz_flow.storage import TursoStorage
@@ -215,3 +215,18 @@ async def test_next_quota_day_and_other_models_may_run(store: TursoEvalStore) ->
     await _run(store, _FakeAI())
     await _run(store, _FakeAI(), model="gemini-9-lite")
     await _run(store, _FakeAI(), model="gemini-9-lite", eval_input=EvalInput.FULL)
+
+
+async def test_the_report_names_the_quota_stop_once(store: TursoEvalStore) -> None:
+    outcome = await _run(store, _FakeAI({"rz24/b": GeminiQuotaExhaustedError("PerDay")}))
+
+    report = format_outcome(outcome)
+
+    assert report.count("rz24/b") == 1
+    assert "Stopped by the Gemini daily quota at case rz24/b" in report
+
+
+async def test_the_report_lists_each_failed_case(store: TursoEvalStore) -> None:
+    outcome = await _run(store, _FakeAI({"rz24/b": GeminiResponseIncompleteError("cut")}))
+
+    assert "failed rz24/b: GeminiResponseIncompleteError: cut" in format_outcome(outcome)

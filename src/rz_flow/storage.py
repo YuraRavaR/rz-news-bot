@@ -101,7 +101,7 @@ CREATE TABLE IF NOT EXISTS eval_results (
 );
 """
 
-EVAL_TABLES = (_CREATE_ARTICLE_BODIES_TABLE, _CREATE_EVAL_RESULTS_TABLE)
+_EVAL_TABLES = (_CREATE_ARTICLE_BODIES_TABLE, _CREATE_EVAL_RESULTS_TABLE)
 
 _CREATE_INDEX = """
 CREATE INDEX IF NOT EXISTS idx_posts_seen_at ON posts(seen_at DESC);
@@ -323,6 +323,12 @@ class TursoClient:
         self._worker.shutdown(wait=False)
 
 
+async def create_eval_tables(client: TursoClient) -> None:
+    """Create the eval set's tables when missing; part of every init."""
+    for ddl in _EVAL_TABLES:
+        await client.execute(ddl)
+
+
 class TursoStorage:
     """Turso / libsql-backed storage — used in production."""
 
@@ -332,14 +338,10 @@ class TursoStorage:
         auth_token: str,
         max_error_attempts: int = DEFAULT_MAX_ERROR_ATTEMPTS,
     ) -> None:
-        self._url = self._normalize_url(database_url)
+        self._url = database_url
         self._token = auth_token
         self._max_error_attempts = max_error_attempts
         self._client: TursoClient | None = None
-
-    @staticmethod
-    def _normalize_url(database_url: str) -> str:
-        return normalize_turso_url(database_url)
 
     def _get_client(self) -> TursoClient:
         if self._client is None:
@@ -351,8 +353,7 @@ class TursoStorage:
         await client.execute(_CREATE_TABLE)
         await client.execute(_CREATE_INDEX)
         await client.execute(_CREATE_DIGESTS_TABLE)
-        for ddl in EVAL_TABLES:
-            await client.execute(ddl)
+        await create_eval_tables(client)
         await self._migrate(client)
 
     async def _migrate(self, client: TursoClient) -> None:

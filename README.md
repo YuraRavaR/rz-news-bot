@@ -157,7 +157,7 @@ Measures the AI's judgement against labels made by hand (#55), so a change of pr
 
 ```bash
 uv run rz-flow-eval build      # once: draw 100 cases, fetch their bodies, write evals/cases.txt
-uv run rz-flow-eval label      # label blind (title, lead, body, link); q stops, rerun resumes
+uv run rz-flow-eval label      # label blind (title, lead and full text, link); q stops, rerun resumes
 uv run rz-flow-eval compare RUN_A RUN_B   # A is the baseline; offline, no Gemini
 ```
 

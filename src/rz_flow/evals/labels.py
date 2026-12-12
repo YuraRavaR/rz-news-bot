@@ -1,10 +1,10 @@
 """Labels made by hand for the eval set, and the labeller that asks for them.
 
-Labelling is blind: the labeller sees the title, the full text (the lead when there is
-none; the lead is the full text's start), the link and the day the Article was judged
-(relative dates resolve against it), never the AI's answer. Every answer is appended
-to ``evals/labels.jsonl`` at once, so a session can stop and resume. The file holds
-IDs and labels only, no Article text.
+Labelling is blind: the labeller sees the title, the lead and the full text (the lead
+once when the full text starts with it, as it usually does), the link and the day the
+Article was judged (relative dates resolve against it), never the AI's answer. Every
+answer is appended to ``evals/labels.jsonl`` at once, so a session can stop and
+resume. The file holds IDs and labels only, no Article text.
 """
 
 import json
@@ -16,6 +16,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from rz_flow.evals.models import EvalCase
+from rz_flow.models import full_text_holds_lead
 
 
 class Worth(StrEnum):
@@ -64,14 +65,22 @@ def _append(path: Path, label: Label) -> None:
         f.write(json.dumps(label.model_dump(mode="json"), ensure_ascii=False) + "\n")
 
 
+def _texts_to_show(case: EvalCase) -> list[str]:
+    """The lead and the full text, the lead left out when the full text starts with it."""
+    lead, body = case.summary_pl, case.body_pl or ""
+    if not body:
+        return [lead or "(no full text and no lead)"]
+    return [body] if full_text_holds_lead(lead, body) else [lead, body]
+
+
 def _show_case(case: EvalCase, number: int, total: int, show: Callable[[str], None]) -> None:
     show("")
     show(f"══════ {number}/{total} · {case.id} · {case.judged_at.date().isoformat()} ══════")
     show(case.title_pl)
     show("")
-    # The lead is the start of the full text, so it is shown only without one
-    show(case.body_pl or case.summary_pl or "(немає ні тексту, ні ліду)")
-    show("")
+    for text in _texts_to_show(case):
+        show(text)
+        show("")
     show(case.url)
 
 
@@ -108,11 +117,11 @@ def _parse_optional_date(answer: str) -> date | None:
 
 
 def _ask_label(case: EvalCase, ask: Callable[[str], str]) -> Label:
-    worth = _ask_until(ask, "Варто публікувати? [y/n/u, q — вийти]: ", _parse_worth)
-    is_event = _ask_until(ask, "Це подія? [y/n]: ", _parse_yes_no)
+    worth = _ask_until(ask, "Worth posting? [y/n/u, q to quit]: ", _parse_worth)
+    is_event = _ask_until(ask, "Is it an event? [y/n]: ", _parse_yes_no)
     if not is_event:
         return Label(id=case.id, worth=worth, is_event=False)
-    start = _ask_until(ask, "Перший день (YYYY-MM-DD, Enter — без дати): ", _parse_optional_date)
+    start = _ask_until(ask, "First day (YYYY-MM-DD, Enter for no date): ", _parse_optional_date)
     if start is None:
         return Label(id=case.id, worth=worth, is_event=True)
 
@@ -122,7 +131,7 @@ def _ask_label(case: EvalCase, ask: Callable[[str], str]) -> Label:
             raise ValueError("the last day is before the first")
         return None if end == start else end
 
-    end = _ask_until(ask, "Останній день (YYYY-MM-DD, Enter — один день): ", parse_end)
+    end = _ask_until(ask, "Last day (YYYY-MM-DD, Enter for a single day): ", parse_end)
     return Label(id=case.id, worth=worth, is_event=True, event_start=start, event_end=end)
 
 

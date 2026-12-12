@@ -186,3 +186,22 @@ class TestReplacementAndCaps:
         ]
         assert len(cell) == 10
         assert sum(not c.has_lead for c in cell) == 5
+
+    def test_a_half_case_of_natural_share_rounds_up(self) -> None:
+        """Score 0–2 takes 17 (8 + 9); with half the rows lacking a lead, 9 → 4.5 → 5."""
+        rows = [r for r in _population() if r.posted or _bucket(r) != "0-2"]
+        for prefix in ("rz24", "rzn"):
+            rows += [
+                _candidate(i, prefix, posted=False, score=1, has_lead=False) for i in range(40)
+            ]
+            rows += [_candidate(i + 100, prefix, posted=False, score=1) for i in range(40)]
+        by_id = _by_id(rows)
+
+        sample = sample_cases(rows, seed=1)
+
+        low = [by_id[i] for i in sample if not by_id[i].posted and _bucket(by_id[i]) == "0-2"]
+        without_lead = sorted(
+            sum(1 for c in low if c.prefix == prefix and not c.has_lead)
+            for prefix in ("rz24", "rzn")
+        )
+        assert without_lead == [4, 5]

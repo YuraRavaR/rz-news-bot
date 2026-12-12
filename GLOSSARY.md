@@ -93,9 +93,9 @@ About 100 stored AI-judged Articles, drawn once and labelled by hand, that measu
 _Avoid_: test set, dataset, benchmark
 
 **Label** (Мітка):
-A person's answer for one case of the Eval set: worth posting (yes, no or unsure), is it an event, and its Event date. It is made blind, from the title, lead and body, without seeing the AI's answer. "Unsure" is left out of the metrics.
+A person's answer for one case of the Eval set: worth posting (yes, no or unsure), is it an event, and its Event date. It is made blind, from the title, the lead and the full text, without seeing the AI's answer. "Unsure" is left out of the metrics.
 _Avoid_: annotation, ground truth
 
 **Eval Run** (Оцінювальний запуск):
-One pass of the whole Eval set through the AI with a given model and input (the lead, or the lead with the body), started by hand. It posts nothing and changes no Article. At most one a day on the production model, never at the same time as a Run.
+One pass of the whole Eval set through the AI with a given model and input (the lead, or the full text, which usually starts with the lead), started by hand. It posts nothing and changes no Article. At most one a day on the production model, never at the same time as a Run.
 _Avoid_: run (on its own, that is a Run over the Sources), test run

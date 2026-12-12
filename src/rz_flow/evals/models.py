@@ -13,7 +13,8 @@ class EvalInput(StrEnum):
 
     # Title and lead, as in production today
     LEAD = "lead"
-    # Title, lead and the Article's body (#79)
+    # Title and the Article's full text (#79), with the lead before it only when the
+    # full text does not start with it
     FULL = "full"
 
 

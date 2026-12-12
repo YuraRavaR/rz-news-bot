@@ -94,6 +94,20 @@ def _rows(m: Metrics) -> list[str]:
 _ROW_NAMES = ("Precision (publish)", "Recall", "is_event accuracy", "Event date exact")
 
 
+def _precision_verdict(a: Metrics, b: Metrics) -> str:
+    """The primary metric's verdict: B must not fall below the baseline A."""
+    if a.precision is None or b.precision is None:
+        silent = [name for name, m in (("A", a), ("B", b)) if m.precision is None]
+        verb = "publishes" if len(silent) == 1 else "publish"
+        return (
+            f"⚠️ Precision cannot be compared: {' and '.join(silent)} {verb} "
+            "no case labelled yes or no"
+        )
+    if b.precision < a.precision:
+        return "⚠️ B's precision is below the baseline"
+    return "✓ B's precision is not below the baseline"
+
+
 def _decision(result: EvalResult) -> str:
     return "publish" if result.publish else "skip"
 
@@ -149,11 +163,7 @@ def compare_runs(
         lines.append(f"{name:<20} {value_a:<16} {value_b}")
     lines.append("")
 
-    precision_a, precision_b = metrics_a.precision, metrics_b.precision
-    if precision_a is not None and precision_b is not None and precision_b < precision_a:
-        lines.append("⚠️ B's precision is below the baseline")
-    else:
-        lines.append("✓ B's precision is not below the baseline")
+    lines.append(_precision_verdict(metrics_a, metrics_b))
     lines.append("With about 40 publish cases, a difference of 2–3 Posts is noise.")
 
     differ = [i for i in common if a[i].publish != b[i].publish]

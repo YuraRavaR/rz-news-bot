@@ -9,17 +9,20 @@ each other and do not estimate the channel's true precision.
   lead and every one scored 7 is in (up to its Source's quota), and at least 15 are
   events.
 - **Skipped, 60:** score 4: 23, score 3: 20, score 0–2: 17, each split evenly between
-  the Sources, with rows without a lead in their natural share of each cell. Every
-  Skipped event is in (up to its cell's share).
+  the Sources. Every Skipped event is in (up to its cell's share); then rows without a
+  lead fill their natural share of the cell (rounded half up), unless the events
+  already took more.
 
 Each Article gets a draw key from the seed and its ID, and a stratum takes the
 lowest keys. So the draw does not depend on the candidates' order, and dropping one
 drawn case (its page is gone) swaps in the next one of the same stratum instead of
-redrawing the set. The result is ordered by another key, so the labeller never sees
-which stratum a case came from.
+redrawing the set. The swap keeps the quotas above, not finer traits: a dropped
+posted case without a lead may come back as one with a lead. The result is ordered
+by another key, so the labeller never sees which stratum a case came from.
 """
 
 import hashlib
+import math
 from collections.abc import Callable, Iterable
 from enum import StrEnum
 
@@ -40,6 +43,8 @@ class ScoreBucket(StrEnum):
     LOW = "0-2"
 
 
+# The Sources the set draws from; Articles of any other Source are left out
+KNOWN_SOURCES = (NajnowszeScraper.ID_PREFIX, RzeszowNewsScraper.ID_PREFIX)
 POSTED_PER_SOURCE = {NajnowszeScraper.ID_PREFIX: 17, RzeszowNewsScraper.ID_PREFIX: 23}
 MIN_POSTED_EVENTS = 15
 SKIPPED_PER_BUCKET = {ScoreBucket.HIGH: 23, ScoreBucket.MIDDLE: 20, ScoreBucket.LOW: 17}
@@ -117,7 +122,7 @@ def _draw_skipped_bucket(
     draw: _Draw, bucket: ScoreBucket, quota: int, skipped: list[EvalCandidate]
 ) -> None:
     in_bucket = [c for c in skipped if score_bucket(c) == bucket]
-    sources = sorted(POSTED_PER_SOURCE)
+    sources = sorted(KNOWN_SOURCES)
     # An odd quota's extra case goes to a Source chosen by the seed
     extra_to = min(sources, key=lambda s: _key(draw.seed, f"extra:{bucket}", s))
     for source in sources:
@@ -127,7 +132,7 @@ def _draw_skipped_bucket(
             continue
         draw.take([c for c in cell if c.is_event], share)
         without_lead = [c for c in cell if not c.has_lead]
-        natural = round(share * len(without_lead) / len(cell))
+        natural = math.floor(share * len(without_lead) / len(cell) + 0.5)
         draw.take(without_lead, natural - draw.count_in(without_lead))
         draw.take([c for c in cell if c.has_lead], share - draw.count_in(cell))
         draw.take(cell, share - draw.count_in(cell))
@@ -140,7 +145,7 @@ def sample_cases(candidates: list[EvalCandidate], seed: int) -> list[str]:
     seed give the same list, whatever their order. With too few candidates a stratum
     takes what there is.
     """
-    known = [c for c in candidates if c.prefix in POSTED_PER_SOURCE]
+    known = [c for c in candidates if c.prefix in KNOWN_SOURCES]
     draw = _Draw(seed)
     _draw_posted(draw, [c for c in known if c.posted])
     skipped = [c for c in known if not c.posted]

@@ -160,11 +160,20 @@ def test_the_labeller_sees_title_full_text_link_and_date(tmp_path: pathlib.Path)
     assert "1/1" in terminal.screen
 
 
-def test_the_full_text_takes_the_place_of_the_lead(tmp_path: pathlib.Path) -> None:
-    """The lead is the start of the full text, so showing both repeats it."""
+def test_a_full_text_that_opens_with_the_lead_takes_its_place(tmp_path: pathlib.Path) -> None:
+    """The listed lead is usually the start of the full text: it is shown once."""
+    case = _case("a", body="Lead a, a potem dalej.\n\nDrugi akapit.")
+
+    _, terminal = _run([case], tmp_path / "labels.jsonl", ["n", "n"])
+
+    assert terminal.screen.count("Lead a") == 1
+
+
+def test_a_lead_the_full_text_lacks_is_shown_too(tmp_path: pathlib.Path) -> None:
+    """The labeller sees what the AI saw in a lead eval Run."""
     _, terminal = _run([_case("a")], tmp_path / "labels.jsonl", ["n", "n"])
 
-    assert "Lead a" not in terminal.screen
+    assert terminal.screen.index("Lead a") < terminal.screen.index("Treść artykułu.")
 
 
 def test_without_a_body_the_lead_is_shown(tmp_path: pathlib.Path) -> None:
@@ -178,7 +187,7 @@ def test_a_case_without_a_lead_or_body_says_so(tmp_path: pathlib.Path) -> None:
 
     _, terminal = _run([case], tmp_path / "labels.jsonl", ["n", "n"])
 
-    assert "(немає ні тексту, ні ліду)" in terminal.screen
+    assert "(no full text and no lead)" in terminal.screen
 
 
 def test_no_labels_file_means_no_labels(tmp_path: pathlib.Path) -> None:

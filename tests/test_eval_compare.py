@@ -184,3 +184,17 @@ class TestCompareRuns:
         assert f"A: UA A {first}" in report
         assert f"B: UA B {first}" in report
         assert f"Опис B {first}" in report
+
+    @pytest.mark.parametrize("silent", ["A", "B"])
+    def test_a_run_that_never_publishes_cannot_be_judged_on_precision(self, silent: str) -> None:
+        never = {
+            k: _result(k, False, run_id=silent, is_event=v.is_event or False)
+            for k, v in _RUN_A.items()
+        }
+        a, b = (never, _run_b()) if silent == "A" else (_RUN_A, never)
+
+        report = self._report(a, b)
+
+        assert "✓" not in report
+        assert "⚠️ Precision cannot be compared" in report
+        assert f"{silent} publishes no case" in report

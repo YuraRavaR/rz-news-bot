@@ -22,6 +22,22 @@ def id_prefix(article_id: str) -> str:
     return article_id.split("/", 1)[0] if "/" in article_id else ""
 
 
+# Enough of a listed lead to recognise it at the start of the full text; a listing
+# often cuts the lead short
+_LEAD_PREFIX_CHARS = 100
+
+
+def full_text_holds_lead(lead: str, full_text: str) -> bool:
+    """True when the full text starts with the lead, or there is no lead: then the
+    full text alone says everything the lead does.
+
+    On both Sources the listed lead is the start of the full text (16 of 16 live
+    Articles on 2026-12-12); this guards the exceptions.
+    """
+    lead_words = " ".join(lead.split())
+    return not lead_words or " ".join(full_text.split()).startswith(lead_words[:_LEAD_PREFIX_CHARS])
+
+
 class Category(StrEnum):
     IMPREZY = "imprezy"
     WIADOMOSCI = "wiadomosci"

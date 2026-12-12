@@ -18,7 +18,12 @@ from pathlib import Path
 
 from rz_flow.ai import GeminiAIFilter
 from rz_flow.config import Settings, get_settings
-from rz_flow.evals.build import SetExistsError, build_set, read_case_ids
+from rz_flow.evals.build import (
+    SetBuildInterruptedError,
+    SetExistsError,
+    build_set,
+    read_case_ids,
+)
 from rz_flow.evals.compare import compare_runs
 from rz_flow.evals.labels import label_cases, read_labels
 from rz_flow.evals.models import EvalInput, EvalRun
@@ -45,6 +50,9 @@ async def _build(store: TursoEvalStore, settings: Settings, seed: int) -> int:
         except SetExistsError as exc:
             print(exc)
             return 2
+        except SetBuildInterruptedError as exc:
+            print(exc)
+            return 1
     print(f"{len(report.kept)} cases written to {CASES_PATH}")
     for case_id, reason in report.excluded.items():
         print(f"  excluded {case_id}: {reason}")

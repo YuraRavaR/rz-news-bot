@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from rz_flow.sources.base import ScraperSource
+from rz_flow.sources.base import ArticleGoneError, ScraperSource
 
 if TYPE_CHECKING:
     from rz_flow.flow_config import FlowConfig
@@ -40,10 +40,21 @@ def get_active_sources(config: FlowConfig) -> list[ScraperSource]:
     return sources
 
 
+def sources_by_prefix() -> dict[str, ScraperSource]:
+    """Every registered scraper with its default URL, keyed by its Article ID prefix."""
+    sources: list[ScraperSource] = [cls() for cls in _SCRAPER_REGISTRY.values()]
+    return {s.ID_PREFIX: s for s in sources}
+
+
 def source_names_by_prefix() -> dict[str, str]:
     """Source name of every registered scraper, keyed by the prefix of its Article IDs."""
-    sources: list[ScraperSource] = [cls() for cls in _SCRAPER_REGISTRY.values()]
-    return {s.ID_PREFIX: s.name for s in sources}
+    return {prefix: s.name for prefix, s in sources_by_prefix().items()}
 
 
-__all__ = ["ScraperSource", "get_active_sources", "source_names_by_prefix"]
+__all__ = [
+    "ArticleGoneError",
+    "ScraperSource",
+    "get_active_sources",
+    "source_names_by_prefix",
+    "sources_by_prefix",
+]

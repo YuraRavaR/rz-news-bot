@@ -12,7 +12,8 @@ from urllib.parse import urlparse
 import httpx
 
 from rz_flow.models import Article
-from rz_flow.parser import parse_rzeszow_news_page
+from rz_flow.parser import parse_rzeszow_news_article, parse_rzeszow_news_page
+from rz_flow.sources.base import fetch_article_page
 
 
 class RzeszowNewsScraper:
@@ -41,3 +42,6 @@ class RzeszowNewsScraper:
         response.raise_for_status()
         articles = parse_rzeszow_news_page(response.text)[:max_articles]
         return [a.model_copy(update={"id": f"{self.ID_PREFIX}/{a.id}"}) for a in articles]
+
+    async def fetch_body(self, client: httpx.AsyncClient, url: str) -> str:
+        return parse_rzeszow_news_article(await fetch_article_page(client, url))

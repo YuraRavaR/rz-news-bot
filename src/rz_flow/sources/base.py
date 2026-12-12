@@ -19,6 +19,27 @@ if TYPE_CHECKING:
 
     from rz_flow.models import Article
 
+# Statuses that mean the Article page is gone for good, not just unreachable now
+_GONE_STATUSES = frozenset({404, 410})
+
+
+class ArticleGoneError(Exception):
+    """The Article page no longer exists (404 or 410)."""
+
+
+async def fetch_article_page(client: httpx.AsyncClient, url: str) -> str:
+    """The HTML of one Article page.
+
+    Raises:
+        ArticleGoneError: the page answers 404 or 410.
+        httpx.HTTPError: any other failure.
+    """
+    response = await client.get(url)
+    if response.status_code in _GONE_STATUSES:
+        raise ArticleGoneError(f"{url} answered {response.status_code}")
+    response.raise_for_status()
+    return response.text
+
 
 @runtime_checkable
 class ScraperSource(Protocol):
@@ -53,5 +74,16 @@ class ScraperSource(Protocol):
 
         Raises:
             httpx.HTTPError: on network or HTTP-status failures.
+        """
+        ...
+
+    async def fetch_body(self, client: httpx.AsyncClient, url: str) -> str:
+        """The plain text of one of this Source's Article pages, paragraphs split by a
+        blank line.
+
+        Raises:
+            ArticleGoneError: the page no longer exists.
+            ArticleBodyParseError: the page has no body text (a markup change?).
+            httpx.HTTPError: any other network or HTTP-status failure.
         """
         ...

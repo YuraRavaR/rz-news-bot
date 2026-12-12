@@ -3,10 +3,12 @@
 rzeszow24.info
 --------------
   parse_najnowsze_page(html)      — /najnowsze unified feed
+  parse_rzeszow24_article(html)   — one Article page: lead and body as plain text
 
 rzeszow-news.pl
 ---------------
   parse_rzeszow_news_page(html)   — homepage td_module_10 cards
+  parse_rzeszow_news_article(html) — one Article page: body as plain text
 
 erzeszow.pl (the Calendar, read only for the Digest)
 ----------------------------------------------------
@@ -222,6 +224,95 @@ def parse_rzeszow_news_page(html: str) -> list[Article]:
         )
 
     return list(articles.values())
+
+
+# ── Article pages (the body text) ─────────────────────────────────────────────
+
+# Text blocks of an Article body; a block nested in another one is not read twice
+_BODY_BLOCKS: Final = "p, h2, h3, li"
+_PARAGRAPH_BREAK: Final = "\n\n"
+
+
+class ArticleBodyParseError(ValueError):
+    """An Article page without the expected body markup, or with no text in it."""
+
+
+def _text(element: Tag) -> str:
+    """The element's text on one line: inline tags joined as written, <br> as a space."""
+    for br in element.find_all("br"):
+        br.replace_with(" ")
+    return " ".join(element.get_text().split())
+
+
+def _block_texts(container: Tag) -> list[str]:
+    blocks = container.select(_BODY_BLOCKS)
+    inside = set(map(id, blocks))
+    texts = []
+    for block in blocks:
+        if any(id(parent) in inside for parent in block.parents):
+            continue
+        text = _text(block)
+        if text:
+            texts.append(text)
+    return texts
+
+
+def _joined(texts: list[str], what: str) -> str:
+    if not texts:
+        raise ArticleBodyParseError(f"no text in the {what} Article body")
+    return _PARAGRAPH_BREAK.join(texts)
+
+
+def parse_rzeszow24_article(html: str) -> str:
+    """The plain text of a rzeszow24.info Article: the lead, then the body.
+
+    Paragraphs, headings and list items are separated by a blank line. The category
+    badge at the start of the lead is left out.
+
+    Raises:
+        ArticleBodyParseError: the page has no Article body, or it holds no text.
+    """
+    soup = BeautifulSoup(html, "lxml")
+    content = soup.select_one(".article__content")
+    if content is None:
+        raise ArticleBodyParseError("no .article__content on the rzeszow24 page")
+    texts = []
+    subtitle = soup.select_one(".article__subtitle")
+    if subtitle is not None:
+        for badge in subtitle.select(".article__badge"):
+            badge.decompose()
+        lead = _text(subtitle)
+        if lead:
+            texts.append(lead)
+    return _joined(texts + _block_texts(content), "rzeszow24")
+
+
+# Ad slots, embedded "read also" posts, images and their captions
+_RN_NOT_BODY: Final = ".td-a-rec, [class*='rzesz-'], blockquote, figure, script, style"
+_RN_READ_MORE: Final = "Czytaj więcej"
+
+
+def parse_rzeszow_news_article(html: str) -> str:
+    """The plain text of a rzeszow-news.pl Article body.
+
+    Paragraphs, headings and list items are separated by a blank line. Ads, embedded
+    posts and figures are left out, and so is everything from the closing
+    "Czytaj więcej:" block on.
+
+    Raises:
+        ArticleBodyParseError: the page has no Article body, or it holds no text.
+    """
+    soup = BeautifulSoup(html, "lxml")
+    content = soup.select_one(".td-post-content")
+    if content is None:
+        raise ArticleBodyParseError("no .td-post-content on the rzeszow-news page")
+    for element in content.select(_RN_NOT_BODY):
+        element.decompose()
+    texts = _block_texts(content)
+    read_more = next((i for i, t in enumerate(texts) if t.startswith(_RN_READ_MORE)), None)
+    if read_more is not None:
+        texts = texts[:read_more]
+    return _joined(texts, "rzeszow-news")
 
 
 # ── erzeszow.pl Calendar ──────────────────────────────────────────────────────

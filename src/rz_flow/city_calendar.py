@@ -18,7 +18,7 @@ from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_ex
 from rz_flow.flow_config import DigestConfig
 from rz_flow.models import CalendarEntry
 from rz_flow.parser import parse_calendar_day
-from rz_flow.scraper import _HEADERS
+from rz_flow.scraper import browser_client
 
 logger = structlog.get_logger(__name__)
 
@@ -114,9 +114,7 @@ async def read_weekend_calendar(
 async def _read_weekend_days(url: str, friday: date, timeout: float) -> list[CalendarEntry]:
     """Every entry listed on Friday, Saturday or Sunday, once each; raises on any day."""
     listed: dict[int, CalendarEntry] = {}
-    async with httpx.AsyncClient(
-        timeout=timeout, follow_redirects=True, headers=_HEADERS, http2=True
-    ) as client:
+    async with browser_client(timeout) as client:
         for offset in range(3):
             for entry in await _fetch_day(client, url, friday + timedelta(days=offset)):
                 listed.setdefault(entry.id, entry)

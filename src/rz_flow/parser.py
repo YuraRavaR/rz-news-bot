@@ -257,9 +257,9 @@ def _block_texts(container: Tag) -> list[str]:
     return texts
 
 
-def _joined(texts: list[str], what: str) -> str:
+def _joined(texts: list[str], source_name: str) -> str:
     if not texts:
-        raise ArticleBodyParseError(f"no text in the {what} Article body")
+        raise ArticleBodyParseError(f"no text in the {source_name} Article body")
     return _PARAGRAPH_BREAK.join(texts)
 
 

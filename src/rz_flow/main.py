@@ -13,7 +13,6 @@ Usage:
 
 import argparse
 import asyncio
-import os
 import sys
 from datetime import date, datetime
 
@@ -24,6 +23,7 @@ from rz_flow.digest import run_digest
 from rz_flow.flow_config import load_flow_config
 from rz_flow.logging_config import configure_logging
 from rz_flow.pipeline import Pipeline
+from rz_flow.step_summary import append_step_summary
 from rz_flow.storage import create_storage
 from rz_flow.telegram import TelegramPublisher
 from rz_flow.weekly_report import run_weekly_report
@@ -51,10 +51,7 @@ async def _async_main(
             log.error("staging_config_incomplete", missing=missing)
             return 2
 
-    if staging:
-        db_url, db_token = settings.staging_turso_credentials()
-    else:
-        db_url, db_token = settings.turso_database_url, settings.turso_auth_token
+    db_url, db_token = settings.turso_credentials(staging=staging)
 
     storage = create_storage(
         database_url=db_url,
@@ -146,16 +143,9 @@ def _write_github_summary(
     staging: bool = False,
 ) -> None:
     """Append a line to GITHUB_STEP_SUMMARY if running in GitHub Actions."""
-    summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
-    if not summary_file:
-        return
     mode = " (dry run)" if dry_run else ""
     st = " (staging)" if staging else ""
-    try:
-        with open(summary_file, "a", encoding="utf-8") as f:
-            f.write(f"**Rz-Flow{mode}{st}**: {message}\n")
-    except OSError:
-        pass
+    append_step_summary(f"**Rz-Flow{mode}{st}**: {message}")
 
 
 def main() -> None:

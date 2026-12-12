@@ -10,7 +10,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 
-from rz_flow.evals.models import EvalCandidate, EvalInput, EvalResult
+from rz_flow.evals.models import EvalCandidate, EvalInput, EvalResult, EvalRun
 from rz_flow.evals.store import TursoEvalStore
 from rz_flow.models import AIDecision, Article, Category, CategoryTag, Decision
 from rz_flow.storage import TursoStorage
@@ -54,14 +54,24 @@ def _decision(score: float, is_event: bool = False) -> AIDecision:
     )
 
 
-def _result(run_id: str, case_id: str, **overrides: object) -> EvalResult:
+def _run(
+    run_id: str,
+    model: str = "gemini-3.5-flash-lite",
+    started_at: datetime = datetime(2026, 12, 13, 8, 0, tzinfo=UTC),
+) -> EvalRun:
+    return EvalRun(
+        run_id=run_id,
+        model=model,
+        eval_input=EvalInput.LEAD,
+        min_score=7.0,
+        started_at=started_at,
+    )
+
+
+def _result(run: EvalRun | str, case_id: str, **overrides: object) -> EvalResult:
     fields: dict[str, object] = {
-        "run_id": run_id,
+        "run": _run(run) if isinstance(run, str) else run,
         "case_id": case_id,
-        "model": "gemini-3.5-flash-lite",
-        "input": EvalInput.LEAD,
-        "min_score": 7.0,
-        "run_at": datetime(2026, 12, 13, 8, 0, tzinfo=UTC),
         "is_interesting": True,
         "score": 8.0,
         "is_event": True,
@@ -205,11 +215,11 @@ class TestResults:
         self, store: TursoEvalStore
     ) -> None:
         await store.save_result(
-            _result("old", "x", run_at=datetime(2026, 12, 12, 23, 0, tzinfo=UTC))
+            _result(_run("old", started_at=datetime(2026, 12, 12, 23, 0, tzinfo=UTC)), "x")
         )
         await store.save_result(_result("today", "x"))
         await store.save_result(_result("today", "y"))
-        await store.save_result(_result("other-model", "x", model="gemini-9-lite"))
+        await store.save_result(_result(_run("other-model", model="gemini-9-lite"), "x"))
 
         runs = await store.runs_since("gemini-3.5-flash-lite", datetime(2026, 12, 13, tzinfo=UTC))
 
@@ -221,3 +231,15 @@ class TestResults:
         await store.init()
 
         assert len(await store.results("run-1")) == 1
+
+
+async def test_init_db_creates_the_eval_tables(posts: TursoStorage, tmp_path: pathlib.Path) -> None:
+    """--init-db (TursoStorage.init) owns the whole schema, the eval tables included."""
+    eval_store = TursoEvalStore(database_url=f"file:{tmp_path / 'eval.db'}", auth_token="")
+    await posts.save_decision(_article("rzn/b"), Decision.POSTED, _decision(8))
+
+    await eval_store.save_body("rzn/b", "Tekst.")
+    await eval_store.save_result(_result("run-1", "rzn/b"))
+
+    assert [c.body_pl for c in await eval_store.cases(["rzn/b"])] == ["Tekst."]
+    await eval_store.close()

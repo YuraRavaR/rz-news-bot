@@ -6,7 +6,7 @@ import pytest
 
 from rz_flow.evals.compare import compare_runs, compute_metrics
 from rz_flow.evals.labels import Label, Worth
-from rz_flow.evals.models import EvalCase, EvalInput, EvalResult
+from rz_flow.evals.models import EvalCase, EvalInput, EvalResult, EvalRun
 from rz_flow.models import Category
 
 _D1, _D2 = date(2026, 11, 7), date(2026, 11, 8)
@@ -23,12 +23,14 @@ def _result(
 ) -> EvalResult:
     answered = publish is not None
     return EvalResult(
-        run_id=run_id,
+        run=EvalRun(
+            run_id=run_id,
+            model="m",
+            eval_input=EvalInput.LEAD,
+            min_score=7.0,
+            started_at=datetime(2026, 12, 13, tzinfo=UTC),
+        ),
         case_id=case_id,
-        model="m",
-        input=EvalInput.LEAD,
-        min_score=7.0,
-        run_at=datetime(2026, 12, 13, tzinfo=UTC),
         is_interesting=publish if answered else None,
         score=(8.0 if publish else 3.0) if answered else None,
         is_event=is_event if answered else None,
@@ -130,7 +132,11 @@ def _run_b() -> dict[str, EvalResult]:
     """B drops the false positive e5, keeps the rest as A, and fails on e3."""
     results = {
         k: v.model_copy(
-            update={"run_id": "B", "ua_title": f"UA B {k}", "ua_summary": f"Опис B {k}"}
+            update={
+                "run": v.run.model_copy(update={"run_id": "B"}),
+                "ua_title": f"UA B {k}",
+                "ua_summary": f"Опис B {k}",
+            }
         )
         for k, v in _RUN_A.items()
     }
@@ -142,7 +148,7 @@ def _run_b() -> dict[str, EvalResult]:
 class TestCompareRuns:
     def _report(self, a: dict[str, EvalResult], b: dict[str, EvalResult]) -> str:
         cases = {i: _case(i) for i in set(a) | set(b)}
-        return compare_runs("A", a, "B", b, _LABELS, cases, samples=3, seed=1)
+        return compare_runs("A", a, "B", b, _LABELS, cases, samples=3)
 
     def test_only_cases_answered_in_both_runs_are_compared(self) -> None:
         report = self._report(_RUN_A, _run_b())

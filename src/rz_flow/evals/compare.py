@@ -40,6 +40,14 @@ class Metrics:
         worth = self.tp + self.fn
         return self.tp / worth if worth else None
 
+    @property
+    def event_accuracy(self) -> float | None:
+        return self.event_correct / self.event_cases if self.event_cases else None
+
+    @property
+    def date_accuracy(self) -> float | None:
+        return self.date_exact / self.date_cases if self.date_cases else None
+
 
 def compute_metrics(
     results: dict[str, EvalResult], labels: dict[str, Label], case_ids: set[str]
@@ -75,13 +83,11 @@ def _ratio(value: float | None, numerator: int, denominator: int) -> str:
 
 
 def _rows(m: Metrics) -> list[str]:
-    event_share = m.event_correct / m.event_cases if m.event_cases else None
-    date_share = m.date_exact / m.date_cases if m.date_cases else None
     return [
         _ratio(m.precision, m.tp, m.tp + m.fp),
         _ratio(m.recall, m.tp, m.tp + m.fn),
-        _ratio(event_share, m.event_correct, m.event_cases),
-        _ratio(date_share, m.date_exact, m.date_cases),
+        _ratio(m.event_accuracy, m.event_correct, m.event_cases),
+        _ratio(m.date_accuracy, m.date_exact, m.date_cases),
     ]
 
 
@@ -92,11 +98,15 @@ def _decision(result: EvalResult) -> str:
     return "publish" if result.publish else "skip"
 
 
+# Fixed, so the same two Runs always show the same summaries
+_SUMMARY_SEED = 0
+
+
 def _summary_cases(
-    a: dict[str, EvalResult], b: dict[str, EvalResult], common: list[str], samples: int, seed: int
+    a: dict[str, EvalResult], b: dict[str, EvalResult], common: list[str], samples: int
 ) -> list[str]:
     """Cases for the review by eye: ones either Run would post first, then any."""
-    rng = random.Random(seed)
+    rng = random.Random(_SUMMARY_SEED)
     posted = [i for i in common if a[i].publish or b[i].publish]
     rest = [i for i in common if i not in set(posted)]
     picked = rng.sample(posted, min(samples, len(posted)))
@@ -112,7 +122,6 @@ def compare_runs(
     labels: dict[str, Label],
     cases: dict[str, EvalCase],
     samples: int = 20,
-    seed: int = 0,
 ) -> str:
     """The comparison of Run B against the baseline Run A, as text."""
     every = set(a) | set(b)
@@ -156,7 +165,7 @@ def compare_runs(
             f"  {case_id}  label {worth}  A {_decision(a[case_id])}  B {_decision(b[case_id])}"
         )
 
-    shown = _summary_cases(a, b, common, samples, seed)
+    shown = _summary_cases(a, b, common, samples)
     lines += ["", f"Summaries side by side ({len(shown)}):"]
     for case_id in shown:
         case = cases.get(case_id)

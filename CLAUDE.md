@@ -55,7 +55,7 @@ The Calendar (`city_calendar.py`, deliberately not `calendar.py`) is the city's 
 
 After the run, `main.py` sends `stats.alerts` and a run report to `TELEGRAM_ADMIN_CHAT_ID` and writes a GitHub step summary.
 
-The Eval set (`evals/` package, `rz-flow-eval`, decisions in #55) reads cases from `posts` and keeps its own Turso tables, `article_bodies` (meant for reuse by #79) and `eval_results` (per `run_id`). `evals/cases.txt` is written once and the Labels in `evals/labels.jsonl` refer to it, so a new draw orphans them. Committed files hold IDs and Labels only, because the repo is public. Labelling is blind: `EvalCase` carries no AI field. An Eval Run judges each case as of its `seen_at` (`evaluate(now=...)`); `input=full` passes `body_pl`, which takes the lead's place in today's prompt (the lead is the start of the full text on both Sources) until #79 writes a full-text prompt.
+The Eval set (`evals/` package, `rz-flow-eval`, decisions in #55) reads cases from `posts` and uses two more tables, `article_bodies` (meant for reuse by #79) and `eval_results` (per `run_id`), defined in `storage.py` with the rest of the schema. `evals/cases.txt` is written once and the Labels in `evals/labels.jsonl` refer to it, so a new draw orphans them; a case without a body is replaced by the next draw key of its stratum (`sampling.py`). Committed files hold IDs and Labels only, because the repo is public. Labelling is blind: `EvalCase` carries no AI field. An Eval Run judges each case as of its `seen_at` (`evaluate(now=...)`); `input=full` passes `body_pl`, which takes the lead's place in today's prompt (the lead is the start of the full text on both Sources) until #79 writes a full-text prompt.
 
 ### Retry/persistence semantics (the subtle part)
 

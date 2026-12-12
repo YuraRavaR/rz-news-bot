@@ -1,46 +1,19 @@
 """Turso storage for the eval set: eligible rows from ``posts``, Article bodies and
 eval results.
 
-``article_bodies`` holds the text the set builder fetched; #79 is meant to reuse it
-for the bodies a Run reads. ``eval_results`` holds one row per case per eval Run.
-Tests run this against a local libsql file, as they do TursoStorage.
+The tables are defined in ``storage.py`` with the rest of the schema; this module
+only reads and writes them. Tests run it against a local libsql file, as they do
+TursoStorage.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 
-from rz_flow.evals.models import EvalCandidate, EvalCase, EvalInput, EvalResult
+from rz_flow.evals.models import EvalCandidate, EvalCase, EvalInput, EvalResult, EvalRun
 from rz_flow.models import Category, Decision
-from rz_flow.storage import TursoStorage, _TursoClient
-
-_CREATE_BODIES_TABLE = """
-CREATE TABLE IF NOT EXISTS article_bodies (
-    id          TEXT PRIMARY KEY,
-    body_pl     TEXT NOT NULL,
-    fetched_at  TEXT NOT NULL
-);
-"""
-
-_CREATE_RESULTS_TABLE = """
-CREATE TABLE IF NOT EXISTS eval_results (
-    run_id          TEXT NOT NULL,
-    case_id         TEXT NOT NULL,
-    model           TEXT NOT NULL,
-    input           TEXT NOT NULL,
-    min_score       REAL NOT NULL,
-    run_at          TEXT NOT NULL,
-    is_interesting  INTEGER,
-    score           REAL,
-    is_event        INTEGER,
-    event_start     TEXT,
-    event_end       TEXT,
-    ua_title        TEXT,
-    ua_summary      TEXT,
-    error           TEXT,
-    PRIMARY KEY (run_id, case_id)
-);
-"""
+from rz_flow.storage import EVAL_TABLES, TursoClient, iso_or_none
 
 # Posted (Unconfirmed counts as posted) or Skipped. Repeats were never judged,
 # Errors have no answer, and rows from before 2026-10-29 have no stored lead.
@@ -48,13 +21,9 @@ _POSTED = (Decision.POSTED.value, Decision.UNCONFIRMED.value)
 _ELIGIBLE = (*_POSTED, Decision.SKIPPED.value)
 
 _RESULT_COLUMNS = (
-    "run_id, case_id, model, input, min_score, run_at, is_interesting, score, is_event, "
-    "event_start, event_end, ua_title, ua_summary, error"
+    "run_id, case_id, model, eval_input, min_score, started_at, is_interesting, score, "
+    "is_event, event_start, event_end, ua_title, ua_summary, error"
 )
-
-
-def _iso(value: date | None) -> str | None:
-    return value.isoformat() if value is not None else None
 
 
 def _bool(value: int | None) -> bool | None:
@@ -65,16 +34,45 @@ def _date(value: str | None) -> date | None:
     return date.fromisoformat(value) if value else None
 
 
+def _int(value: bool | None) -> int | None:
+    return None if value is None else int(value)
+
+
+def _result_from_row(row: Sequence[object]) -> EvalResult:
+    (run_id, case_id, model, eval_input, min_score, started_at, interesting, score) = row[:8]
+    is_event, event_start, event_end, ua_title, ua_summary, error = row[8:]
+    return EvalResult.model_validate(
+        {
+            "run": EvalRun(
+                run_id=str(run_id),
+                model=str(model),
+                eval_input=EvalInput(str(eval_input)),
+                min_score=min_score,
+                started_at=datetime.fromisoformat(str(started_at)),
+            ),
+            "case_id": case_id,
+            "is_interesting": interesting,
+            "score": score,
+            "is_event": is_event,
+            "event_start": event_start,
+            "event_end": event_end,
+            "ua_title": ua_title,
+            "ua_summary": ua_summary,
+            "error": error,
+        }
+    )
+
+
 class TursoEvalStore:
     """The eval set's reads and writes on the same Turso database as the Runs."""
 
     def __init__(self, database_url: str, auth_token: str) -> None:
-        self._client = _TursoClient(TursoStorage._normalize_url(database_url), auth_token)
+        self._client = TursoClient(database_url, auth_token)
 
     async def init(self) -> None:
         """Create the eval tables when missing; ``posts`` is the Runs' own."""
-        await self._client.execute(_CREATE_BODIES_TABLE)
-        await self._client.execute(_CREATE_RESULTS_TABLE)
+        for ddl in EVAL_TABLES:
+            await self._client.execute(ddl)
 
     async def eligible_candidates(self) -> list[EvalCandidate]:
         """Every row the eval set may draw from, by ID."""
@@ -140,21 +138,22 @@ class TursoEvalStore:
         )
 
     async def save_result(self, result: EvalResult) -> None:
+        run = result.run
         await self._client.execute(
             f"INSERT OR REPLACE INTO eval_results ({_RESULT_COLUMNS}) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
-                result.run_id,
+                run.run_id,
                 result.case_id,
-                result.model,
-                result.input.value,
-                result.min_score,
-                result.run_at.astimezone(UTC).isoformat(),
-                None if result.is_interesting is None else int(result.is_interesting),
+                run.model,
+                run.eval_input.value,
+                run.min_score,
+                run.started_at.astimezone(UTC).isoformat(),
+                _int(result.is_interesting),
                 result.score,
-                None if result.is_event is None else int(result.is_event),
-                _iso(result.event_start),
-                _iso(result.event_end),
+                _int(result.is_event),
+                iso_or_none(result.event_start),
+                iso_or_none(result.event_end),
                 result.ua_title,
                 result.ua_summary,
                 result.error,
@@ -167,30 +166,12 @@ class TursoEvalStore:
             f"SELECT {_RESULT_COLUMNS} FROM eval_results WHERE run_id = ? ORDER BY case_id",
             [run_id],
         )
-        return [
-            EvalResult(
-                run_id=r[0],
-                case_id=r[1],
-                model=r[2],
-                input=EvalInput(r[3]),
-                min_score=r[4],
-                run_at=datetime.fromisoformat(r[5]),
-                is_interesting=_bool(r[6]),
-                score=r[7],
-                is_event=_bool(r[8]),
-                event_start=_date(r[9]),
-                event_end=_date(r[10]),
-                ua_title=r[11],
-                ua_summary=r[12],
-                error=r[13],
-            )
-            for r in result.rows
-        ]
+        return [_result_from_row(r) for r in result.rows]
 
     async def runs_since(self, model: str, since: datetime) -> list[str]:
         """IDs of the eval Runs on ``model`` that started at or after ``since``."""
         result = await self._client.execute(
-            "SELECT DISTINCT run_id FROM eval_results WHERE model = ? AND run_at >= ? "
+            "SELECT DISTINCT run_id FROM eval_results WHERE model = ? AND started_at >= ? "
             "ORDER BY run_id",
             [model, since.astimezone(UTC).isoformat()],
         )

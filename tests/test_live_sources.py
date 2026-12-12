@@ -20,7 +20,7 @@ import httpx
 import pytest
 
 from rz_flow.flow_config import load_flow_config
-from rz_flow.scraper import _HEADERS
+from rz_flow.scraper import browser_client
 from rz_flow.sources import ScraperSource, get_active_sources
 
 pytestmark = [pytest.mark.live, pytest.mark.asyncio]
@@ -33,12 +33,7 @@ _SOURCE_IDS = [s.name for s in _SOURCES]
 
 @pytest.fixture
 async def client() -> AsyncIterator[httpx.AsyncClient]:
-    async with httpx.AsyncClient(
-        timeout=_TIMEOUT,
-        follow_redirects=True,
-        headers=_HEADERS,
-        http2=True,
-    ) as c:
+    async with browser_client(_TIMEOUT) as c:
         yield c
 
 

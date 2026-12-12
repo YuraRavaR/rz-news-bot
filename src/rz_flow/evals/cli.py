@@ -12,49 +12,34 @@ one). Only ``run`` calls Gemini: 100 requests on the production model.
 
 import argparse
 import asyncio
-import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-
-import httpx
 
 from rz_flow.ai import GeminiAIFilter
 from rz_flow.config import Settings, get_settings
 from rz_flow.evals.build import SetExistsError, build_set, read_case_ids
 from rz_flow.evals.compare import compare_runs
 from rz_flow.evals.labels import label_cases, read_labels
-from rz_flow.evals.models import EvalInput
+from rz_flow.evals.models import EvalInput, EvalRun
 from rz_flow.evals.run import EvalRunRefusedError, format_outcome, run_eval
 from rz_flow.evals.store import TursoEvalStore
 from rz_flow.flow_config import load_flow_config
 from rz_flow.logging_config import configure_logging
-from rz_flow.scraper import _HEADERS
+from rz_flow.scraper import browser_client
+from rz_flow.step_summary import append_step_summary
 
 CASES_PATH = Path("evals/cases.txt")
 LABELS_PATH = Path("evals/labels.jsonl")
 DEFAULT_SEED = 55
 
 
-def _store(settings: Settings, staging: bool) -> TursoEvalStore:
-    if staging:
-        url, token = settings.staging_turso_credentials()
-    else:
-        url, token = settings.turso_database_url, settings.turso_auth_token
-    return TursoEvalStore(database_url=url, auth_token=token)
-
-
 def _write_step_summary(text: str) -> None:
-    path = os.environ.get("GITHUB_STEP_SUMMARY")
-    if path:
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(f"```\n{text}\n```\n")
+    append_step_summary(f"```\n{text}\n```")
 
 
 async def _build(store: TursoEvalStore, settings: Settings, seed: int) -> int:
-    async with httpx.AsyncClient(
-        timeout=settings.scraper_timeout, follow_redirects=True, headers=_HEADERS, http2=True
-    ) as client:
+    async with browser_client(settings.scraper_timeout) as client:
         try:
             report = await build_set(store, client, CASES_PATH, seed)
         except SetExistsError as exc:
@@ -74,22 +59,22 @@ async def _label(store: TursoEvalStore) -> int:
     return 0
 
 
-async def _run(store: TursoEvalStore, settings: Settings, model: str | None, input: str) -> int:
+async def _run(
+    store: TursoEvalStore, settings: Settings, model: str | None, eval_input: EvalInput
+) -> int:
     production_model = load_flow_config().pipeline.gemini_model
-    model = model or production_model
+    run = EvalRun.start(
+        model=model or production_model,
+        eval_input=eval_input,
+        min_score=settings.ai_min_score,
+        started_at=datetime.now(UTC),
+    )
     ai = GeminiAIFilter(
-        api_key=settings.gemini_api_key, model=model, min_score=settings.ai_min_score
+        api_key=settings.gemini_api_key, model=run.model, min_score=settings.ai_min_score
     )
     try:
         outcome = await run_eval(
-            store,
-            ai,
-            read_case_ids(CASES_PATH),
-            model=model,
-            input=EvalInput(input),
-            min_score=settings.ai_min_score,
-            production_model=production_model,
-            now=datetime.now(UTC),
+            store, ai, read_case_ids(CASES_PATH), run, production_model=production_model
         )
     except EvalRunRefusedError as exc:
         print(exc)
@@ -115,7 +100,12 @@ async def _compare(store: TursoEvalStore, run_a: str, run_b: str, samples: int) 
 
 async def _async_main(args: argparse.Namespace) -> int:
     settings = get_settings()
-    store = _store(settings, args.staging)
+    try:
+        url, token = settings.turso_credentials(staging=args.staging)
+    except ValueError as exc:
+        print(exc)
+        return 2
+    store = TursoEvalStore(database_url=url, auth_token=token)
     try:
         await store.init()
         if args.command == "build":
@@ -123,7 +113,7 @@ async def _async_main(args: argparse.Namespace) -> int:
         if args.command == "label":
             return await _label(store)
         if args.command == "run":
-            return await _run(store, settings, args.model, args.input)
+            return await _run(store, settings, args.model, EvalInput(args.input))
         return await _compare(store, args.run_a, args.run_b, args.samples)
     finally:
         await store.close()

@@ -551,7 +551,10 @@ class TestEventDates:
         assert "2026-12-13" not in contents
 
     @patch("rz_flow.ai.genai.Client")
-    async def test_body_is_appended_after_the_lead(self, mock_client_cls: MagicMock) -> None:
+    async def test_full_text_takes_the_place_of_the_lead(self, mock_client_cls: MagicMock) -> None:
+        """The lead is the start of the full text on both Sources, so the prompt holds it
+        once: inside the full text.
+        """
         mock_client = MagicMock()
         mock_client_cls.return_value = mock_client
         mock_client.aio.models.generate_content = AsyncMock(
@@ -564,9 +567,10 @@ class TestEventDates:
         )
 
         contents = mock_client.aio.models.generate_content.call_args.kwargs["contents"]
-        lead_at = contents.index(article.summary_pl)
-        body_at = contents.index("Повний текст (польською):\nPierwszy akapit.\n\nDrugi akapit.")
-        assert lead_at < body_at
+        assert "Повний текст (польською):\nPierwszy akapit.\n\nDrugi akapit." in contents
+        assert article.summary_pl not in contents
+        assert "Лід-абзац" not in contents
+        assert contents.index(article.title_pl) < contents.index("Pierwszy akapit.")
 
     @patch("rz_flow.ai.genai.Client")
     async def test_long_body_is_cut_to_8000_characters(self, mock_client_cls: MagicMock) -> None:

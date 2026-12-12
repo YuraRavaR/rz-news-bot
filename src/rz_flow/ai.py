@@ -248,16 +248,16 @@ is_event = False для:
 _USER_PROMPT_TEMPLATE = """Дата запуску: {run_date}
 Категорія: {category}
 Заголовок (польською): {title}
-Лід-абзац (польською): {summary}
+{text}
 
-{body}Оціни та переклади українською."""
+Оціни та переклади українською."""
 
-# input=full in an eval Run (#55): the body goes after the lead. The cap keeps a long
-# feature within the input the free tier comfortably allows (see #79)
-_BODY_SECTION_TEMPLATE = """Повний текст (польською):
-{body}
+_LEAD_TEMPLATE = "Лід-абзац (польською): {summary}"
 
-"""
+# input=full in an eval Run (#55): the full text takes the lead's place, since on both
+# Sources the lead is its start. The cap keeps a long feature within the input the
+# free tier comfortably allows (see #79)
+_FULL_TEXT_TEMPLATE = "Повний текст (польською):\n{body}"
 MAX_BODY_CHARS = 8000
 
 
@@ -472,9 +472,9 @@ class GeminiAIFilter:
     ) -> AIDecision:
         """Send article to Gemini for evaluation and translation.
 
-        ``body_pl``, the Article's full text, goes into the prompt after the lead, cut
-        to ``MAX_BODY_CHARS``. ``now`` replaces the clock as the Run date that relative
-        dates resolve against.
+        ``body_pl``, the Article's full text, goes into the prompt in place of the lead
+        (which is its start), cut to ``MAX_BODY_CHARS``. ``now`` replaces the clock as
+        the Run date that relative dates resolve against.
 
         Raises:
             GeminiQuotaExhaustedError: daily quota is 0 — stop the pipeline.
@@ -487,8 +487,11 @@ class GeminiAIFilter:
             run_date=_format_run_date(now or self._now()),
             category=article.category.value,
             title=article.title_pl,
-            summary=article.summary_pl or "(немає)",
-            body=_BODY_SECTION_TEMPLATE.format(body=body_pl[:MAX_BODY_CHARS]) if body_pl else "",
+            text=(
+                _FULL_TEXT_TEMPLATE.format(body=body_pl[:MAX_BODY_CHARS])
+                if body_pl
+                else _LEAD_TEMPLATE.format(summary=article.summary_pl or "(немає)")
+            ),
         )
         raw_text = await self._generate(
             user_content,

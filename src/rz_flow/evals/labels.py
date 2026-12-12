@@ -1,9 +1,10 @@
 """Labels made by hand for the eval set, and the labeller that asks for them.
 
-Labelling is blind: the labeller sees the title, the lead, the body, the link and the
-day the Article was judged (relative dates resolve against it), never the AI's answer.
-Every answer is appended to ``evals/labels.jsonl`` at once, so a session can stop
-and resume. The file holds IDs and labels only, no Article text.
+Labelling is blind: the labeller sees the title, the full text (the lead when there is
+none; the lead is the full text's start), the link and the day the Article was judged
+(relative dates resolve against it), never the AI's answer. Every answer is appended
+to ``evals/labels.jsonl`` at once, so a session can stop and resume. The file holds
+IDs and labels only, no Article text.
 """
 
 import json
@@ -68,9 +69,8 @@ def _show_case(case: EvalCase, number: int, total: int, show: Callable[[str], No
     show(f"══════ {number}/{total} · {case.id} · {case.judged_at.date().isoformat()} ══════")
     show(case.title_pl)
     show("")
-    show(case.summary_pl or "(немає ліду)")
-    show("")
-    show(case.body_pl or "(немає тексту)")
+    # The lead is the start of the full text, so it is shown only without one
+    show(case.body_pl or case.summary_pl or "(немає ні тексту, ні ліду)")
     show("")
     show(case.url)
 

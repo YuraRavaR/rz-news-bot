@@ -18,7 +18,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
-import structlog
 
 from rz_flow.ai import GeminiAIFilter
 from rz_flow.config import Settings, get_settings
@@ -35,8 +34,6 @@ from rz_flow.scraper import _HEADERS
 CASES_PATH = Path("evals/cases.txt")
 LABELS_PATH = Path("evals/labels.jsonl")
 DEFAULT_SEED = 55
-
-log = structlog.get_logger("eval")
 
 
 def _store(settings: Settings, staging: bool) -> TursoEvalStore:

@@ -10,7 +10,8 @@ from urllib.parse import urlparse
 import httpx
 
 from rz_flow.models import Article
-from rz_flow.parser import parse_najnowsze_page
+from rz_flow.parser import parse_najnowsze_page, parse_rzeszow24_article
+from rz_flow.sources.base import fetch_article_page
 
 
 class NajnowszeScraper:
@@ -42,3 +43,6 @@ class NajnowszeScraper:
         response.raise_for_status()
         articles = parse_najnowsze_page(response.text)[:max_articles]
         return [a.model_copy(update={"id": f"{self.ID_PREFIX}/{a.id}"}) for a in articles]
+
+    async def fetch_body(self, client: httpx.AsyncClient, url: str) -> str:
+        return parse_rzeszow24_article(await fetch_article_page(client, url))

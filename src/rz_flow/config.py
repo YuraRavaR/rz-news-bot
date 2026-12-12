@@ -108,6 +108,14 @@ class Settings(BaseSettings):
             raise ValueError(msg)
         return url, token
 
+    def turso_credentials(self, *, staging: bool) -> tuple[str, str]:
+        """Return (database_url, auth_token) of the production or the staging Turso DB;
+        raises ValueError when staging's are incomplete.
+        """
+        if staging:
+            return self.staging_turso_credentials()
+        return self.turso_database_url, self.turso_auth_token
+
     def staging_config_errors(self) -> list[str]:
         """Human-readable list of missing staging env vars (empty if staging is runnable)."""
         missing: list[str] = []

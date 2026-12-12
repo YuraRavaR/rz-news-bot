@@ -22,7 +22,7 @@ from rz_flow.models import (
     Decision,
     DigestStatus,
 )
-from rz_flow.storage import InMemoryStorage, TursoStorage, create_storage
+from rz_flow.storage import InMemoryStorage, TursoStorage, create_storage, normalize_turso_url
 
 _HOUR = timedelta(hours=1)
 
@@ -194,22 +194,22 @@ class TestStorageProtocolCompliance:
 
 
 class TestTursoStorageNormalizeUrl:
-    """_normalize_url is a pure static method — no DB connection needed."""
+    """normalize_turso_url is a pure function — no DB connection needed."""
 
     def test_converts_libsql_scheme_to_https(self) -> None:
-        url = TursoStorage._normalize_url("libsql://my-db.turso.io")
+        url = normalize_turso_url("libsql://my-db.turso.io")
         assert url == "https://my-db.turso.io"
 
     def test_leaves_https_url_unchanged(self) -> None:
-        url = TursoStorage._normalize_url("https://my-db.turso.io")
+        url = normalize_turso_url("https://my-db.turso.io")
         assert url == "https://my-db.turso.io"
 
     def test_leaves_other_schemes_unchanged(self) -> None:
-        url = TursoStorage._normalize_url("wss://my-db.turso.io")
+        url = normalize_turso_url("wss://my-db.turso.io")
         assert url == "wss://my-db.turso.io"
 
     def test_conversion_preserves_path_and_query(self) -> None:
-        url = TursoStorage._normalize_url("libsql://my-db.turso.io/some/path?key=val")
+        url = normalize_turso_url("libsql://my-db.turso.io/some/path?key=val")
         assert url == "https://my-db.turso.io/some/path?key=val"
 
 
@@ -228,7 +228,7 @@ class TestCreateStorage:
             auth_token="fake-token",
         )
         # Internal URL should be https:// after normalization
-        assert storage._url.startswith("https://")
+        assert storage._get_client()._url.startswith("https://")
 
     def test_create_storage_passes_retry_budget(self) -> None:
         storage = create_storage(

@@ -43,6 +43,16 @@ _HEADERS = {
 }
 
 
+def browser_client(timeout: float) -> httpx.AsyncClient:
+    """An HTTP client that looks like Chrome, for the news sites and the Calendar."""
+    return httpx.AsyncClient(
+        timeout=timeout,
+        follow_redirects=True,
+        headers=_HEADERS,
+        http2=True,  # Chrome uses HTTP/2 — helps bypass some WAFs
+    )
+
+
 @retry(
     retry=retry_if_exception_type((httpx.TimeoutException, httpx.NetworkError)),
     stop=stop_after_attempt(3),
@@ -83,12 +93,7 @@ async def fetch_articles(
 
     logger.info("scrape_started", count=len(sources))
 
-    async with httpx.AsyncClient(
-        timeout=settings.scraper_timeout,
-        follow_redirects=True,
-        headers=_HEADERS,
-        http2=True,  # Chrome uses HTTP/2 — helps bypass some WAFs
-    ) as client:
+    async with browser_client(settings.scraper_timeout) as client:
         for source, src_cfg in zip(sources, enabled, strict=True):
             log = logger.bind(name=source.name)
             log.info("scrape_source_start", url=source.url)

@@ -12,14 +12,17 @@ import pytest
 
 from rz_flow.models import Article, Category
 from rz_flow.parser import (
+    ArticleBodyParseError,
     CalendarParseError,
     _clean_title,
     _extract_id,
     parse_calendar_day,
     parse_najnowsze_page,
+    parse_rzeszow24_article,
+    parse_rzeszow_news_article,
     parse_rzeszow_news_page,
 )
-from tests.conftest import calendar_day_body
+from tests.conftest import FIXTURES_DIR, calendar_day_body
 
 _CALENDAR_BASE = "https://erzeszow.pl/index.php"
 
@@ -514,3 +517,87 @@ def _calendar_article(href: str, title: str, dates: str) -> str:
 def _calendar_body(articles: str) -> str:
     html = f'<div id="events-oneday">{articles}</div><div id="events-multidays"></div>'
     return json.dumps({"html": html})
+
+
+def _article_page(name: str) -> str:
+    return (FIXTURES_DIR / "article" / name).read_text(encoding="utf-8")
+
+
+class TestParseRzeszow24Article:
+    def test_body_starts_with_the_lead_without_the_category_badge(self) -> None:
+        body = parse_rzeszow24_article(_article_page("rzeszow24_article.html"))
+
+        assert body.startswith("Boże Narodzenie zbliża się wielkimi krokami")
+
+    def test_body_keeps_paragraphs_and_headings_in_order(self) -> None:
+        body = parse_rzeszow24_article(_article_page("rzeszow24_article.html"))
+        paragraphs = body.split("\n\n")
+
+        heading = paragraphs.index("Spowiedź także w katedrze rzeszowskiej")
+        assert paragraphs[heading + 1].startswith("Specjalny termin spowiedzi")
+        assert paragraphs[-1].startswith("Większość rzeszowskich parafii nie opublikowała")
+
+    def test_body_has_no_ad_placeholders_or_blank_paragraphs(self) -> None:
+        body = parse_rzeszow24_article(_article_page("rzeszow24_article.html"))
+
+        assert "" not in body.split("\n\n")
+        assert "adPlacement" not in body
+
+    def test_page_without_article_content_raises(self) -> None:
+        with pytest.raises(ArticleBodyParseError):
+            parse_rzeszow24_article("<html><body><h1>Nie znaleziono</h1></body></html>")
+
+
+class TestParseRzeszowNewsArticle:
+    def test_body_holds_the_article_text_in_order(self) -> None:
+        body = parse_rzeszow_news_article(_article_page("rzeszow_news_article.html"))
+        paragraphs = body.split("\n\n")
+
+        assert paragraphs[0].startswith("Wielkimi krokami zbliżają się święta")
+        assert "Kiedy księża dyżurują w rzeszowskich kościołach?" in paragraphs
+        assert paragraphs[-1].startswith("Podobnie stanowi kanon 989")
+
+    def test_body_stops_before_the_read_more_block(self) -> None:
+        body = parse_rzeszow_news_article(_article_page("rzeszow_news_article.html"))
+
+        assert "Czytaj więcej" not in body
+        assert "Rusza sprzedaż choinek" not in body
+
+    def test_body_drops_blank_paragraphs(self) -> None:
+        body = parse_rzeszow_news_article(_article_page("rzeszow_news_article.html"))
+
+        assert "" not in body.split("\n\n")
+
+    def test_inline_tags_keep_the_text_as_written(self) -> None:
+        html = """
+        <div class="td-post-content">
+          <p>W <a href="/x">Dzienniku Ustaw</a>. Linia<br>druga, <strong>pogrubione</strong>!</p>
+        </div>
+        """
+
+        assert parse_rzeszow_news_article(html) == "W Dzienniku Ustaw. Linia druga, pogrubione!"
+
+    def test_embedded_post_and_ads_are_left_out(self) -> None:
+        html = """
+        <div class="td-post-content">
+          <div class="td-a-rec"><p>Reklama</p></div>
+          <p>Pierwszy akapit.</p>
+          <blockquote class="wp-embedded-content"><p>Inny artykuł</p></blockquote>
+          <figure><figcaption>Fot. Autor</figcaption></figure>
+          <ul><li>Punkt pierwszy</li></ul>
+        </div>
+        """
+
+        assert parse_rzeszow_news_article(html) == "Pierwszy akapit.\n\nPunkt pierwszy"
+
+    @pytest.mark.parametrize(
+        "html",
+        [
+            "<html><body><h1>Nie znaleziono</h1></body></html>",
+            '<div class="td-post-content"><p>Czytaj więcej:</p><p>Inny tekst</p></div>',
+        ],
+        ids=["no_content", "nothing_before_read_more"],
+    )
+    def test_page_without_body_text_raises(self, html: str) -> None:
+        with pytest.raises(ArticleBodyParseError):
+            parse_rzeszow_news_article(html)

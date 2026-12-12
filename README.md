@@ -51,7 +51,8 @@ src/rz_flow/
 ├── digest.py          — the weekend Digest for the Events channel (--digest)
 ├── weekly_report.py   — last week's report to the admin chat (--weekly-report)
 ├── logging_config.py  — pretty TTY renderer locally, JSON for CI
-└── main.py            — CLI entry point (--dry-run, --staging, --init-db, --digest, --weekly-report)
+├── main.py            — CLI entry point (--dry-run, --staging, --init-db, --digest, --weekly-report)
+└── evals/             — the eval set: build, label, run, compare (rz-flow-eval)
 ```
 
 ---
@@ -150,6 +151,19 @@ uv run rz-flow --weekly-report --dry-run
 uv run rz-flow --weekly-report
 ```
 
+### 9. Eval set
+
+Measures the AI's judgement against labels made by hand (#55), so a change of prompt, model, `AI_MIN_SCORE` or input can be compared with the baseline. The repo holds only the case IDs (`evals/cases.txt`) and labels (`evals/labels.jsonl`); the text stays in Turso.
+
+```bash
+uv run rz-flow-eval build      # once: draw 100 cases, fetch their bodies, write evals/cases.txt
+uv run rz-flow-eval label      # label blind (title, lead and full text, link); q stops, rerun resumes
+uv run rz-flow-eval label --web   # the same in the browser (127.0.0.1:8055); a case can be relabelled
+uv run rz-flow-eval compare RUN_A RUN_B   # A is the baseline; offline, no Gemini
+```
+
+An eval Run (100 Gemini requests) is started from `eval.yml` (inputs `model` and `input`: `lead` or `full`); the run ID is in the job's summary.
+
 ---
 
 ## Configuration
@@ -231,7 +245,8 @@ A failure means the parser needs updating — refresh the fixtures in `tests/fix
 | `ci.yml` | push (non-`main`), PR | ruff check, ruff format --check, mypy, pytest on Python 3.12 |
 | `publish.yml` | schedule + manual | The actual bot run |
 | `digest-and-report.yml` | Friday + Monday 08:23 UTC + manual | `--digest` on Friday, `--weekly-report` on Monday |
-| `canary.yml` | daily + manual | Live scrape of both sources |
+| `canary.yml` | daily + manual | Live scrape of both sources and one Article page each |
+| `eval.yml` | manual only | One eval Run over the eval set (`rz-flow-eval run`) |
 
 `publish.yml` can be triggered manually with optional `dry_run` and `staging` flags (`workflow_dispatch` inputs). `digest-and-report.yml` takes the same two flags plus `mode` (`digest` or `weekly-report`); it shares `publish.yml`'s concurrency group, so it never overlaps a Run.
 

@@ -31,6 +31,7 @@ from rz_flow.models import (
     PostRecord,
     PriorRecord,
     UnconfirmedArticle,
+    id_prefix,
 )
 
 # ── SQL DDL ───────────────────────────────────────────────────────────────────
@@ -68,6 +69,39 @@ CREATE TABLE IF NOT EXISTS digests (
     written_at     TEXT NOT NULL
 );
 """
+
+# The eval set (#55). article_bodies holds the Article text the set builder fetched
+# (#79 is meant to reuse it for the bodies a Run reads); eval_results holds one row per
+# case per eval Run. Created with the rest, so --init-db covers them.
+_CREATE_ARTICLE_BODIES_TABLE = """
+CREATE TABLE IF NOT EXISTS article_bodies (
+    id          TEXT PRIMARY KEY,
+    body_pl     TEXT NOT NULL,
+    fetched_at  TEXT NOT NULL
+);
+"""
+
+_CREATE_EVAL_RESULTS_TABLE = """
+CREATE TABLE IF NOT EXISTS eval_results (
+    run_id          TEXT NOT NULL,
+    case_id         TEXT NOT NULL,
+    model           TEXT NOT NULL,
+    eval_input      TEXT NOT NULL,
+    min_score       REAL NOT NULL,
+    started_at      TEXT NOT NULL,
+    is_interesting  INTEGER,
+    score           REAL,
+    is_event        INTEGER,
+    event_start     TEXT,
+    event_end       TEXT,
+    ua_title        TEXT,
+    ua_summary      TEXT,
+    error           TEXT,
+    PRIMARY KEY (run_id, case_id)
+);
+"""
+
+_EVAL_TABLES = (_CREATE_ARTICLE_BODIES_TABLE, _CREATE_EVAL_RESULTS_TABLE)
 
 _CREATE_INDEX = """
 CREATE INDEX IF NOT EXISTS idx_posts_seen_at ON posts(seen_at DESC);
@@ -120,7 +154,7 @@ _JUDGED_OUTCOMES = (
 DEFAULT_MAX_ERROR_ATTEMPTS = 3
 
 
-def _iso_or_none(value: date | None) -> str | None:
+def iso_or_none(value: date | None) -> str | None:
     return value.isoformat() if value is not None else None
 
 
@@ -233,6 +267,15 @@ class StorageProtocol(Protocol):
 
 
 # ── Turso (production) ────────────────────────────────────────────────────────
+def normalize_turso_url(database_url: str) -> str:
+    """Use https:// for a libsql:// URL: plain HTTP, the transport proven in
+    production (libsql-client once failed on a websocket upgrade with HTTP 505).
+    """
+    if database_url.startswith("libsql://"):
+        return database_url.replace("libsql://", "https://", 1)
+    return database_url
+
+
 @dataclass(frozen=True)
 class _ResultSet:
     columns: tuple[str, ...]
@@ -240,7 +283,7 @@ class _ResultSet:
     rows_affected: int
 
 
-class _TursoClient:
+class TursoClient:
     """An async face on ``libsql``, whose connection is synchronous.
 
     Every call runs on one worker thread, so the event loop never blocks on the
@@ -249,7 +292,7 @@ class _TursoClient:
     """
 
     def __init__(self, url: str, auth_token: str) -> None:
-        self._url = url
+        self._url = normalize_turso_url(url)
         self._token = auth_token
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="turso")
         self._conn: libsql.Connection | None = None
@@ -280,6 +323,12 @@ class _TursoClient:
         self._worker.shutdown(wait=False)
 
 
+async def create_eval_tables(client: TursoClient) -> None:
+    """Create the eval set's tables when missing; part of every init."""
+    for ddl in _EVAL_TABLES:
+        await client.execute(ddl)
+
+
 class TursoStorage:
     """Turso / libsql-backed storage — used in production."""
 
@@ -289,23 +338,14 @@ class TursoStorage:
         auth_token: str,
         max_error_attempts: int = DEFAULT_MAX_ERROR_ATTEMPTS,
     ) -> None:
-        self._url = self._normalize_url(database_url)
+        self._url = database_url
         self._token = auth_token
         self._max_error_attempts = max_error_attempts
-        self._client: _TursoClient | None = None
+        self._client: TursoClient | None = None
 
-    @staticmethod
-    def _normalize_url(database_url: str) -> str:
-        """Use https:// for a libsql:// URL: plain HTTP, the transport proven in
-        production (libsql-client once failed on a websocket upgrade with HTTP 505).
-        """
-        if database_url.startswith("libsql://"):
-            return database_url.replace("libsql://", "https://", 1)
-        return database_url
-
-    def _get_client(self) -> _TursoClient:
+    def _get_client(self) -> TursoClient:
         if self._client is None:
-            self._client = _TursoClient(self._url, self._token)
+            self._client = TursoClient(self._url, self._token)
         return self._client
 
     async def init(self) -> None:
@@ -313,9 +353,10 @@ class TursoStorage:
         await client.execute(_CREATE_TABLE)
         await client.execute(_CREATE_INDEX)
         await client.execute(_CREATE_DIGESTS_TABLE)
+        await create_eval_tables(client)
         await self._migrate(client)
 
-    async def _migrate(self, client: _TursoClient) -> None:
+    async def _migrate(self, client: TursoClient) -> None:
         """Add missing columns, then apply data migrations, for existing databases."""
         result = await client.execute("PRAGMA table_info(posts)")
         existing = {row[1] for row in result.rows}
@@ -416,8 +457,8 @@ class TursoStorage:
                 ai_decision.category_tag.value if ai_decision else None,
                 1 if is_error else 0,
                 repeat_of,
-                _iso_or_none(ai_decision.event_start) if ai_decision else None,
-                _iso_or_none(ai_decision.event_end) if ai_decision else None,
+                iso_or_none(ai_decision.event_start) if ai_decision else None,
+                iso_or_none(ai_decision.event_end) if ai_decision else None,
                 article.summary_pl,
                 Decision.ERROR.value,
             ],
@@ -775,8 +816,7 @@ class InMemoryStorage:
         for r in self._records.values():
             if not start <= r.seen_at < end:
                 continue
-            prefix = r.id.split("/", 1)[0] if "/" in r.id else ""
-            by_outcome = counts.by_prefix.setdefault(prefix, {})
+            by_outcome = counts.by_prefix.setdefault(id_prefix(r.id), {})
             by_outcome[r.decision] = by_outcome.get(r.decision, 0) + 1
             if r.decision == Decision.POSTED and r.is_event:
                 counts.events_posted += 1

@@ -19,6 +19,7 @@ def no_retry_backoff() -> Iterator[None]:
     """
     from rz_flow.ai import GeminiAIFilter
     from rz_flow.city_calendar import _fetch_day
+    from rz_flow.evals.build import _fetch_body
     from rz_flow.scraper import _fetch_one
     from rz_flow.telegram import TelegramPublisher
 
@@ -29,6 +30,7 @@ def no_retry_backoff() -> Iterator[None]:
         TelegramPublisher._send_admin_message,
         _fetch_one,
         _fetch_day,
+        _fetch_body,
     ]
     original = [fn.retry.wait for fn in retryables]  # type: ignore[attr-defined]
     for fn in retryables:

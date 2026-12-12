@@ -20,7 +20,7 @@ import httpx
 import pytest
 
 from rz_flow.flow_config import load_flow_config
-from rz_flow.scraper import _HEADERS
+from rz_flow.scraper import browser_client
 from rz_flow.sources import ScraperSource, get_active_sources
 
 pytestmark = [pytest.mark.live, pytest.mark.asyncio]
@@ -33,12 +33,7 @@ _SOURCE_IDS = [s.name for s in _SOURCES]
 
 @pytest.fixture
 async def client() -> AsyncIterator[httpx.AsyncClient]:
-    async with httpx.AsyncClient(
-        timeout=_TIMEOUT,
-        follow_redirects=True,
-        headers=_HEADERS,
-        http2=True,
-    ) as c:
+    async with browser_client(_TIMEOUT) as c:
         yield c
 
 
@@ -68,3 +63,19 @@ async def test_parsed_articles_are_usable(source: ScraperSource, client: httpx.A
         assert article.title_pl.strip(), f"empty title for {article.url}"
         assert article.url.startswith("http"), f"malformed URL: {article.url}"
         assert "/" in article.id, f"missing source prefix in ID: {article.id}"
+
+
+@pytest.mark.parametrize("source", _SOURCES, ids=_SOURCE_IDS)
+async def test_source_article_page_still_yields_body_text(
+    source: ScraperSource, client: httpx.AsyncClient
+) -> None:
+    """The newest Article's page must still parse into body text (the eval set's
+    bodies, #55). A failure means the Article page markup changed: refresh
+    tests/fixtures/article/ from a live page.
+    """
+    articles = await source.fetch(client, max_articles=1)
+    assert articles, f"{source.name} listing returned no Article to open"
+
+    body = await source.fetch_body(client, articles[0].url)
+
+    assert len(body) > 100, f"{source.name} body of {articles[0].url} is {body!r}"

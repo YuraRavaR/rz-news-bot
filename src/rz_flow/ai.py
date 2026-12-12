@@ -46,6 +46,7 @@ from rz_flow.models import (
     CategoryTag,
     DatedEvent,
     StopSignal,
+    full_text_holds_lead,
 )
 
 logger = structlog.get_logger(__name__)
@@ -248,9 +249,30 @@ is_event = False для:
 _USER_PROMPT_TEMPLATE = """Дата запуску: {run_date}
 Категорія: {category}
 Заголовок (польською): {title}
-Лід-абзац (польською): {summary}
+{text}
 
 Оціни та переклади українською."""
+
+_LEAD_TEMPLATE = "Лід-абзац (польською): {summary}"
+
+# input=full in an eval Run (#55): the full text takes the lead's place when it starts
+# with the lead, as it does on both Sources; otherwise both are sent. The cap keeps a
+# long feature within the input the free tier comfortably allows (see #79)
+_FULL_TEXT_TEMPLATE = "Повний текст (польською):\n{body}"
+MAX_BODY_CHARS = 8000
+
+
+def _article_text(article: Article, body_pl: str | None) -> str:
+    """The prompt's lead line, or the full text in its place (with the lead before it
+    when the full text does not start with it).
+    """
+    lead = _LEAD_TEMPLATE.format(summary=article.summary_pl or "(немає)")
+    if not body_pl:
+        return lead
+    full_text = _FULL_TEXT_TEMPLATE.format(body=body_pl[:MAX_BODY_CHARS])
+    if full_text_holds_lead(article.summary_pl, body_pl):
+        return full_text
+    return f"{lead}\n{full_text}"
 
 
 # Relative dates in Polish Articles ("w sobotę") are meant from the city's point of view
@@ -455,8 +477,18 @@ class GeminiAIFilter:
         self._schema = _build_response_schema(min_score)
 
     @_gemini_retry
-    async def evaluate(self, article: Article) -> AIDecision:
+    async def evaluate(
+        self,
+        article: Article,
+        *,
+        body_pl: str | None = None,
+        now: datetime | None = None,
+    ) -> AIDecision:
         """Send article to Gemini for evaluation and translation.
+
+        ``body_pl``, the Article's full text, goes into the prompt in place of the lead
+        when it starts with it (after it otherwise), cut to ``MAX_BODY_CHARS``.
+        ``now`` replaces the clock as the Run date that relative dates resolve against.
 
         Raises:
             GeminiQuotaExhaustedError: daily quota is 0 — stop the pipeline.
@@ -466,10 +498,10 @@ class GeminiAIFilter:
             ValueError: empty or unparseable Gemini response.
         """
         user_content = _USER_PROMPT_TEMPLATE.format(
-            run_date=_format_run_date(self._now()),
+            run_date=_format_run_date(now or self._now()),
             category=article.category.value,
             title=article.title_pl,
-            summary=article.summary_pl or "(немає)",
+            text=_article_text(article, body_pl),
         )
         raw_text = await self._generate(
             user_content,

@@ -17,6 +17,35 @@ logger = structlog.get_logger(__name__)
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
+def id_prefix(article_id: str) -> str:
+    """The Source's prefix of a stored Article ID (``rz24`` for ``rz24/…``); "" without one."""
+    return article_id.split("/", 1)[0] if "/" in article_id else ""
+
+
+# Enough of a listed lead to recognise it at the start of the full text; a listing
+# often cuts the lead short
+_LEAD_PREFIX_CHARS = 100
+
+
+def full_text_holds_lead(lead: str, full_text: str) -> bool:
+    """True when the full text starts with the lead, or there is no lead: then the
+    full text alone says everything the lead does.
+
+    On both Sources the listed lead is the start of the full text (16 of 16 live
+    Articles on 2026-12-12); this guards the exceptions. Spacing and dashes are
+    compared loosely: rzeszow-news.pl lists the lead with "-" where the page has "–".
+    """
+    lead_words = _loose(lead)
+    return not lead_words or _loose(full_text).startswith(lead_words[:_LEAD_PREFIX_CHARS])
+
+
+_DASHES = str.maketrans({"\u2013": "-", "\u2014": "-"})
+
+
+def _loose(text: str) -> str:
+    return " ".join(text.split()).translate(_DASHES)
+
+
 class Category(StrEnum):
     IMPREZY = "imprezy"
     WIADOMOSCI = "wiadomosci"

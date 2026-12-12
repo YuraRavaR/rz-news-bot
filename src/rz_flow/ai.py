@@ -250,7 +250,15 @@ _USER_PROMPT_TEMPLATE = """Дата запуску: {run_date}
 Заголовок (польською): {title}
 Лід-абзац (польською): {summary}
 
-Оціни та переклади українською."""
+{body}Оціни та переклади українською."""
+
+# input=full in an eval Run (#55): the body goes after the lead. The cap keeps a long
+# feature within the input the free tier comfortably allows (see #79)
+_BODY_SECTION_TEMPLATE = """Повний текст (польською):
+{body}
+
+"""
+MAX_BODY_CHARS = 8000
 
 
 # Relative dates in Polish Articles ("w sobotę") are meant from the city's point of view
@@ -455,8 +463,18 @@ class GeminiAIFilter:
         self._schema = _build_response_schema(min_score)
 
     @_gemini_retry
-    async def evaluate(self, article: Article) -> AIDecision:
+    async def evaluate(
+        self,
+        article: Article,
+        *,
+        body_pl: str | None = None,
+        now: datetime | None = None,
+    ) -> AIDecision:
         """Send article to Gemini for evaluation and translation.
+
+        ``body_pl``, the Article's full text, goes into the prompt after the lead, cut
+        to ``MAX_BODY_CHARS``. ``now`` replaces the clock as the Run date that relative
+        dates resolve against.
 
         Raises:
             GeminiQuotaExhaustedError: daily quota is 0 — stop the pipeline.
@@ -466,10 +484,11 @@ class GeminiAIFilter:
             ValueError: empty or unparseable Gemini response.
         """
         user_content = _USER_PROMPT_TEMPLATE.format(
-            run_date=_format_run_date(self._now()),
+            run_date=_format_run_date(now or self._now()),
             category=article.category.value,
             title=article.title_pl,
             summary=article.summary_pl or "(немає)",
+            body=_BODY_SECTION_TEMPLATE.format(body=body_pl[:MAX_BODY_CHARS]) if body_pl else "",
         )
         raw_text = await self._generate(
             user_content,

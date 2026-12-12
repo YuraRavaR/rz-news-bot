@@ -533,6 +533,73 @@ class TestEventDates:
         assert mock_client.aio.models.generate_content.call_count == 1
 
     @patch("rz_flow.ai.genai.Client")
+    async def test_given_run_date_replaces_the_clock(self, mock_client_cls: MagicMock) -> None:
+        """An eval case is judged as of the day it was first judged, not today."""
+        mock_client = MagicMock()
+        mock_client_cls.return_value = mock_client
+        mock_client.aio.models.generate_content = AsyncMock(
+            return_value=_make_gemini_response(VALID_AI_RESPONSE)
+        )
+        ai = GeminiAIFilter(
+            api_key="fake-key", now=lambda: datetime(2026, 12, 13, 10, 0, tzinfo=UTC)
+        )
+
+        await ai.evaluate(_make_article(), now=datetime(2026, 11, 4, 9, 0, tzinfo=UTC))
+
+        contents = mock_client.aio.models.generate_content.call_args.kwargs["contents"]
+        assert "2026-11-04 (середа)" in contents
+        assert "2026-12-13" not in contents
+
+    @patch("rz_flow.ai.genai.Client")
+    async def test_body_is_appended_after_the_lead(self, mock_client_cls: MagicMock) -> None:
+        mock_client = MagicMock()
+        mock_client_cls.return_value = mock_client
+        mock_client.aio.models.generate_content = AsyncMock(
+            return_value=_make_gemini_response(VALID_AI_RESPONSE)
+        )
+        article = _make_article()
+
+        await GeminiAIFilter(api_key="fake-key").evaluate(
+            article, body_pl="Pierwszy akapit.\n\nDrugi akapit."
+        )
+
+        contents = mock_client.aio.models.generate_content.call_args.kwargs["contents"]
+        lead_at = contents.index(article.summary_pl)
+        body_at = contents.index("Повний текст (польською):\nPierwszy akapit.\n\nDrugi akapit.")
+        assert lead_at < body_at
+
+    @patch("rz_flow.ai.genai.Client")
+    async def test_long_body_is_cut_to_8000_characters(self, mock_client_cls: MagicMock) -> None:
+        mock_client = MagicMock()
+        mock_client_cls.return_value = mock_client
+        mock_client.aio.models.generate_content = AsyncMock(
+            return_value=_make_gemini_response(VALID_AI_RESPONSE)
+        )
+
+        await GeminiAIFilter(api_key="fake-key").evaluate(
+            _make_article(), body_pl="a" * 8000 + "KONIEC"
+        )
+
+        contents = mock_client.aio.models.generate_content.call_args.kwargs["contents"]
+        assert "a" * 8000 in contents
+        assert "KONIEC" not in contents
+
+    @patch("rz_flow.ai.genai.Client")
+    async def test_without_body_the_prompt_has_no_body_section(
+        self, mock_client_cls: MagicMock
+    ) -> None:
+        mock_client = MagicMock()
+        mock_client_cls.return_value = mock_client
+        mock_client.aio.models.generate_content = AsyncMock(
+            return_value=_make_gemini_response(VALID_AI_RESPONSE)
+        )
+
+        await GeminiAIFilter(api_key="fake-key").evaluate(_make_article())
+
+        contents = mock_client.aio.models.generate_content.call_args.kwargs["contents"]
+        assert "Повний текст" not in contents
+
+    @patch("rz_flow.ai.genai.Client")
     @pytest.mark.parametrize(
         ("start", "end", "expected"),
         [

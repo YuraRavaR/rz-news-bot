@@ -70,9 +70,9 @@ CREATE TABLE IF NOT EXISTS digests (
 );
 """
 
-# The eval set (#55). article_bodies holds the Article text the set builder fetched
-# (#79 is meant to reuse it for the bodies a Run reads); eval_results holds one row per
-# case per eval Run. Created with the rest, so --init-db covers them.
+# article_bodies holds the full Article text the AI saw in a Run (#79), and the text the
+# eval set's builder fetched (#55); eval_results holds one row per case per eval
+# Run. Created with the rest, so --init-db covers them.
 _CREATE_ARTICLE_BODIES_TABLE = """
 CREATE TABLE IF NOT EXISTS article_bodies (
     id          TEXT PRIMARY KEY,
@@ -192,6 +192,10 @@ class StorageProtocol(Protocol):
 
         ``repeat_of`` is the original's ID, set only for a Repeat.
         """
+        ...
+
+    async def save_body(self, article_id: str, body_pl: str) -> None:
+        """Keep the full text the AI judged the Article on, replacing an earlier one."""
         ...
 
     async def mark_publishing(self, article: Article) -> PriorRecord | None:
@@ -329,6 +333,18 @@ async def create_eval_tables(client: TursoClient) -> None:
         await client.execute(ddl)
 
 
+async def save_article_body(client: TursoClient, article_id: str, body_pl: str) -> None:
+    """Upsert one row of ``article_bodies``: written by the Runs and the eval set."""
+    await client.execute(
+        """
+        INSERT INTO article_bodies (id, body_pl, fetched_at) VALUES (?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            body_pl = excluded.body_pl, fetched_at = excluded.fetched_at
+        """,
+        [article_id, body_pl, datetime.now(UTC).isoformat()],
+    )
+
+
 class TursoStorage:
     """Turso / libsql-backed storage — used in production."""
 
@@ -463,6 +479,9 @@ class TursoStorage:
                 Decision.ERROR.value,
             ],
         )
+
+    async def save_body(self, article_id: str, body_pl: str) -> None:
+        await save_article_body(self._get_client(), article_id, body_pl)
 
     async def mark_publishing(self, article: Article) -> PriorRecord | None:
         client = self._get_client()
@@ -666,6 +685,7 @@ class InMemoryStorage:
     def __init__(self, max_error_attempts: int = DEFAULT_MAX_ERROR_ATTEMPTS) -> None:
         self._records: dict[str, PostRecord] = {}
         self._digests: dict[date, DigestRecord] = {}
+        self._bodies: dict[str, str] = {}
         self._max_error_attempts = max_error_attempts
 
     async def init(self) -> None:
@@ -716,6 +736,9 @@ class InMemoryStorage:
             event_start=ai_decision.event_start if ai_decision else None,
             event_end=ai_decision.event_end if ai_decision else None,
         )
+
+    async def save_body(self, article_id: str, body_pl: str) -> None:
+        self._bodies[article_id] = body_pl
 
     async def mark_publishing(self, article: Article) -> PriorRecord | None:
         previous = self._records.get(article.id)
@@ -832,6 +855,9 @@ class InMemoryStorage:
 
     def get_record(self, article_id: str) -> PostRecord | None:
         return self._records.get(article_id)
+
+    def get_body(self, article_id: str) -> str | None:
+        return self._bodies.get(article_id)
 
     def count(self) -> int:
         return len(self._records)

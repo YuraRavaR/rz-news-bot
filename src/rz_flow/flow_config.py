@@ -48,6 +48,13 @@ class PipelineConfig(BaseModel):
     inter_ai_delay_seconds: float = 5.0
     inter_post_delay_seconds: float = 2.0
     max_posts_per_run: int = 5
+    read_full_text: bool = Field(
+        default=False,
+        description=(
+            "Read every new Article's page, so the AI judges the full text and the Post "
+            "sums it up. False: the AI gets the title and lead only."
+        ),
+    )
     max_error_attempts: int = Field(
         default=DEFAULT_MAX_ERROR_ATTEMPTS,
         ge=1,

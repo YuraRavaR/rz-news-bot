@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 import structlog
 
 from rz_flow.ai import GeminiAIFilter
+from rz_flow.article_body import BodyReader, BodyReading
 from rz_flow.config import Settings
 from rz_flow.dedup import NearMatch, Original, SlugOf, StoryIndex
 from rz_flow.errors import DeferralError, PublishingRecordError
@@ -136,6 +137,8 @@ class ArticleRunEntry:
     original: Original | None = None
     # Not a Repeat, but its title is similar to an original's (report-only hint)
     near_match: NearMatch | None = None
+    # Why the full text could not be read, so the AI judged the title and lead
+    body_failure: str | None = None
 
 
 @dataclass
@@ -317,26 +320,33 @@ class Pipeline:
         since = datetime.now(UTC) - _REPEAT_WINDOW
         for judged in await self.storage.recent_judged_articles(since):
             stories.add(Original(article_id=judged.id, url=judged.url, title_pl=judged.title_pl))
-        for i, article in enumerate(new_articles):
-            original = stories.find_original(article)
-            if original is not None:
-                await self._record_repeat(article, original, stats, dry_run)
-                continue
+        bodies = BodyReader(
+            [s for s, _ in source_pairs],
+            timeout=self.settings.scraper_timeout,
+            enabled=self.flow_config.pipeline.read_full_text,
+        )
+        async with bodies:
+            for i, article in enumerate(new_articles):
+                original = stories.find_original(article)
+                if original is not None:
+                    await self._record_repeat(article, original, stats, dry_run)
+                    continue
 
-            stop_signal = await self._process_article(
-                article, stats, dry_run, stories, stories.near_match(article)
-            )
+                stop_signal = await self._process_article(
+                    article, stats, dry_run, stories, stories.near_match(article), bodies
+                )
 
-            if stop_signal is not StopSignal.CONTINUE:
-                self._stop_early(stats, stop_signal, new_articles[i + 1 :], log)
-                break
+                if stop_signal is not StopSignal.CONTINUE:
+                    self._stop_early(stats, stop_signal, new_articles[i + 1 :], log)
+                    break
 
-            is_last = i == len(new_articles) - 1
-            if not is_last:
-                # Respect Gemini free-tier rate limit (15 RPM)
-                await asyncio.sleep(self.flow_config.pipeline.inter_ai_delay_seconds)
-            if not dry_run and stats.posted > 0:
-                await asyncio.sleep(self.flow_config.pipeline.inter_post_delay_seconds)
+                is_last = i == len(new_articles) - 1
+                if not is_last:
+                    # Respect Gemini free-tier rate limit (15 RPM)
+                    await asyncio.sleep(self.flow_config.pipeline.inter_ai_delay_seconds)
+                if not dry_run and stats.posted > 0:
+                    await asyncio.sleep(self.flow_config.pipeline.inter_post_delay_seconds)
+        self._check_body_health(stats, bodies, log)
 
         _stamp_elapsed()
         log.info(
@@ -418,6 +428,26 @@ class Pipeline:
             "Ймовірно змінилась верстка сайту або він недоступний — перевірте парсер."
         )
 
+    @staticmethod
+    def _check_body_health(
+        stats: PipelineStats, bodies: BodyReader, log: structlog.stdlib.BoundLogger
+    ) -> None:
+        """Flag Sources whose Article pages could not be read at all in this Run.
+
+        Their Articles were judged on the title and lead, so nothing else shows that the
+        Posts got shorter.
+        """
+        unreadable = bodies.unreadable_sources()
+        if not unreadable:
+            return
+        log.warning("source_bodies_unreadable", sources=unreadable)
+        names = ", ".join(f"{name} ({count})" for name, count in unreadable.items())
+        stats.alerts.append(
+            f"Не вдалося прочитати повний текст жодної нової статті: {names}. "
+            "Їх оцінено за заголовком і лідом. Ймовірно, сайт блокує запити або змінилась "
+            "верстка сторінки статті."
+        )
+
     async def _check_source_windows(
         self,
         stats: PipelineStats,
@@ -494,8 +524,12 @@ class Pipeline:
         dry_run: bool,
         stories: StoryIndex,
         near_match: NearMatch | None,
+        bodies: BodyReader,
     ) -> StopSignal:
-        """Process a single article: AI evaluate → maybe publish → save.
+        """Process a single article: read its page → AI evaluate → maybe publish → save.
+
+        A page that cannot be read is not a failure of the article: the AI gets the title
+        and lead instead.
 
         Routing logic:
           - is_interesting + is_event + events_publisher configured
@@ -532,10 +566,11 @@ class Pipeline:
 
         log = logger.bind(article_id=article.id, category=article.category.value)
 
+        body = await bodies.read(article)
         try:
             # Stage 3a: AI evaluation
             log.info("ai_processing", title=article.title_pl)
-            ai_decision = await self.ai_filter.evaluate(article)
+            ai_decision = await self.ai_filter.evaluate(article, body_pl=body.text)
             log.info(
                 "ai_evaluated",
                 score=ai_decision.score,
@@ -636,6 +671,7 @@ class Pipeline:
                     ai_reason=ai_decision.reason if ai_decision else None,
                     ai_ua_summary=ai_decision.ua_summary if ai_decision else None,
                     near_match=near_match,
+                    body_failure=body.failure,
                 )
             )
             return exc.stop_signal
@@ -658,8 +694,10 @@ class Pipeline:
                     ai_reason=ai_decision.reason if ai_decision else None,
                     ai_ua_summary=ai_decision.ua_summary if ai_decision else None,
                     near_match=near_match,
+                    body_failure=body.failure,
                 )
             )
+            await self._save_body(article, body, log)
             return StopSignal.PUBLISHING_BLOCKED
 
         except Exception as exc:
@@ -694,6 +732,7 @@ class Pipeline:
                 posted_to_events=posted_to_events,
                 events_error=events_error,
                 near_match=near_match,
+                body_failure=body.failure,
             )
         )
 
@@ -708,6 +747,8 @@ class Pipeline:
                 stats=stats,
                 log=log,
             )
+
+            await self._save_body(article, body, log)
 
         # Signal cap after the post is saved so the article is not retried next run
         cap = self.flow_config.pipeline.max_posts_per_run
@@ -731,6 +772,20 @@ class Pipeline:
             await self.storage.release_publishing(article.id, previous)
         except Exception as exc:
             log.error("release_publishing_failed", error=str(exc))
+
+    async def _save_body(
+        self, article: Article, body: BodyReading, log: structlog.stdlib.BoundLogger
+    ) -> None:
+        """Keep the text the AI saw, for evals and debugging; losing it harms nobody.
+
+        Not called for a Deferred Article, whose storage stays as it was before the Run.
+        """
+        if body.text is None:
+            return
+        try:
+            await self.storage.save_body(article.id, body.text)
+        except Exception as exc:
+            log.warning("save_body_failed", error_type=type(exc).__name__, error=str(exc))
 
     async def _save_decision_with_retry(
         self,

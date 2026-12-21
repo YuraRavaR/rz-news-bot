@@ -68,6 +68,17 @@ async def _fetch_one(
     return await source.fetch(client, max_articles)
 
 
+@retry(
+    retry=retry_if_exception_type((httpx.TimeoutException, httpx.NetworkError)),
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=2, max=10),
+    reraise=True,
+)
+async def fetch_body(source: ScraperSource, client: httpx.AsyncClient, url: str) -> str:
+    """``source.fetch_body``, retried on a network fault. Raises what it raises."""
+    return await source.fetch_body(client, url)
+
+
 async def fetch_articles(
     settings: Settings, config: FlowConfig
 ) -> tuple[list[Article], dict[str, int]]:

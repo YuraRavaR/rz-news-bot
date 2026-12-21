@@ -15,13 +15,13 @@ from pathlib import Path
 
 import httpx
 import structlog
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from rz_flow.evals.models import EvalCase
 from rz_flow.evals.sampling import sample_cases
 from rz_flow.evals.store import TursoEvalStore
 from rz_flow.models import id_prefix
 from rz_flow.parser import ArticleBodyParseError
+from rz_flow.scraper import fetch_body
 from rz_flow.sources import ArticleGoneError, ScraperSource, sources_by_prefix
 
 logger = structlog.get_logger(__name__)
@@ -52,16 +52,6 @@ def read_case_ids(path: Path) -> list[str]:
     return [line.strip() for line in lines if line.strip()]
 
 
-@retry(
-    retry=retry_if_exception_type((httpx.TimeoutException, httpx.NetworkError)),
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=2, max=10),
-    reraise=True,
-)
-async def _fetch_body(source: ScraperSource, client: httpx.AsyncClient, url: str) -> str:
-    return await source.fetch_body(client, url)
-
-
 async def _fetch_and_store(
     store: TursoEvalStore,
     client: httpx.AsyncClient,
@@ -77,7 +67,7 @@ async def _fetch_and_store(
     if source is None:
         return "no Source has this ID prefix"
     try:
-        body = await _fetch_body(source, client, case.url)
+        body = await fetch_body(source, client, case.url)
     except ArticleGoneError as exc:
         return f"page gone: {exc}"
     except ArticleBodyParseError as exc:

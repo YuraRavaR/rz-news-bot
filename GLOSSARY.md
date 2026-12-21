@@ -28,7 +28,7 @@ The public channel every Published article goes to.
 A secondary channel that additionally gets Articles about upcoming events. Reaching it alone does not make an Article published.
 
 **Event date** (Дата події):
-The day an event takes place, or its first and last day when it lasts several days. The AI reads it from the Article's title and lead, resolving relative dates ("w sobotę") against the day of the Run. When the text gives no date, the event has none: a date is never guessed. Events channel Posts show it; Main channel Posts do not.
+The day an event takes place, or its first and last day when it lasts several days. The AI reads it from the Article's title and full text (the lead when the page cannot be read), resolving relative dates ("w sobotę") against the day of the Run. When the text gives no date, the event has none: a date is never guessed. Events channel Posts show it; Main channel Posts do not.
 _Avoid_: deadline, publication date
 
 **Digest** (Дайджест):
@@ -48,7 +48,7 @@ A report to the admin chat about the previous Monday–Sunday (Europe/Warsaw), b
 _Avoid_: digest (that is the Events channel Post), run report (that covers one Run)
 
 **Post** (Пост):
-One message in one Channel.
+One message in one Channel. For an Article it sums up the full text in Ukrainian, so that a reader needs the link only in rare cases; when the page could not be read, it sums up the lead.
 _Avoid_: publication, message
 
 **Published article** (Опублікована стаття):

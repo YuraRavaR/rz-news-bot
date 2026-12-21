@@ -20,6 +20,8 @@ from google.genai import types
 from tenacity import RetryCallState
 
 from rz_flow.ai import (
+    _FULL_TEXT_SUMMARY_PROMPT,
+    MAX_SUMMARY_CHARS,
     GeminiAIFilter,
     GeminiQuotaExhaustedError,
     GeminiRateLimitError,
@@ -32,6 +34,7 @@ from rz_flow.ai import (
     _is_daily_quota_exhausted,
     _is_truncated,
     _parse_retry_after,
+    _tidy_summary,
 )
 from rz_flow.errors import DeferralError
 from rz_flow.models import (
@@ -604,6 +607,27 @@ class TestEventDates:
         assert "KONIEC" not in contents
 
     @patch("rz_flow.ai.genai.Client")
+    async def test_full_text_asks_for_a_summary_that_replaces_the_article(
+        self, mock_client_cls: MagicMock
+    ) -> None:
+        generate = AsyncMock(
+            return_value=_make_gemini_response(
+                {**VALID_AI_RESPONSE, "ua_summary": "Вступ.\n- Квиток 20 zł\n* Початок о 18:00"}
+            )
+        )
+        mock_client_cls.return_value.aio.models.generate_content = generate
+        ai = GeminiAIFilter(api_key="fake-key")
+
+        decision = await ai.evaluate(_make_article(), body_pl="Pełny tekst.")
+        await ai.evaluate(_make_article())
+
+        assert decision.ua_summary == "Вступ.\n\n• Квиток 20 zł\n• Початок о 18:00"
+        full, lead = (call.kwargs["config"] for call in generate.call_args_list)
+        assert _FULL_TEXT_SUMMARY_PROMPT in full.system_instruction
+        assert _FULL_TEXT_SUMMARY_PROMPT not in lead.system_instruction
+        assert full.max_output_tokens > lead.max_output_tokens
+
+    @patch("rz_flow.ai.genai.Client")
     async def test_without_body_the_prompt_has_no_body_section(
         self, mock_client_cls: MagicMock
     ) -> None:
@@ -880,3 +904,29 @@ class TestSdkRetries:
             await ai.evaluate(_make_article())
 
         assert sent.await_count == 1
+
+
+class TestTidySummary:
+    def test_list_is_set_off_and_bullets_are_uniform(self) -> None:
+        raw = "Вступ.\n\n\n•  Один\n\n– Два\n* **Три**"
+
+        assert _tidy_summary(raw) == "Вступ.\n\n• Один\n• Два\n• Три"
+
+    def test_double_escaped_line_breaks_are_real_ones(self) -> None:
+        assert _tidy_summary("Вступ.\\n• Один") == "Вступ.\n\n• Один"
+
+    def test_plain_text_and_ranges_are_left_alone(self) -> None:
+        assert _tidy_summary("Рух закрито 5–7 січня.") == "Рух закрито 5–7 січня."
+
+    def test_lines_past_the_limit_are_dropped_whole(self) -> None:
+        summary = _tidy_summary("Вступ.\n" + "\n".join("• " + "а" * 400 for _ in range(6)))
+
+        assert len(summary) <= MAX_SUMMARY_CHARS
+        assert summary.count("•") == 3
+        assert summary.endswith("а" * 400)
+
+    def test_one_endless_line_is_cut(self) -> None:
+        summary = _tidy_summary("а" * 5000)
+
+        assert len(summary) == MAX_SUMMARY_CHARS
+        assert summary.endswith("…")

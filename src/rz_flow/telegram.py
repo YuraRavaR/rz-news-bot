@@ -345,6 +345,11 @@ def _article_run_report_lines(entry: "ArticleRunEntry") -> list[str]:
         if entry.events_error:
             events_err = _html_escape(_admin_snippet(entry.events_error))
             detail_lines.append(f"<b>Канал подій</b>: не вдалося ({events_err})")
+    if entry.body_failure:
+        detail_lines.append(
+            f"<b>Повний текст</b>: не прочитано ({_html_escape(entry.body_failure)}), "
+            "оцінено за заголовком і лідом"
+        )
     if entry.ai_reason:
         detail_lines.append(f"<b>AI</b>: {_html_escape(_admin_snippet(entry.ai_reason))}")
     if entry.ai_ua_summary:

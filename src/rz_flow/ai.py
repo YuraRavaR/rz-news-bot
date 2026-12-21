@@ -175,6 +175,40 @@ def _gemini_retry_wait(retry_state: RetryCallState) -> float:
 _MAX_OUTPUT_TOKENS = 1024
 
 
+# The full-text summary alone may take 900 characters
+_MAX_FULL_TEXT_OUTPUT_TOKENS = 2048
+
+# Well above the 900 characters asked for, and far enough below Telegram's limit that a
+# Post is never cut in the middle, which would lose its link
+MAX_SUMMARY_CHARS = 1500
+
+_BULLET = re.compile(r"^\s*[•*\-–—·]\s+")
+
+
+def _tidy_summary(text: str) -> str:
+    """The AI's multi-line summary as a Post shows it: every list line starts with "• ",
+    the list is set off by one blank line, and lines past ``MAX_SUMMARY_CHARS`` are
+    dropped whole.
+    """
+    # Now and then the model escapes a line break twice or bolds a word in Markdown
+    lines = text.replace("\\n", "\n").replace("**", "").splitlines()
+    tidy: list[str] = []
+    for raw in lines:
+        line = _BULLET.sub("• ", raw).strip()
+        if not line:
+            continue
+        starts_list = line.startswith("• ") and tidy and not tidy[-1].lstrip().startswith("• ")
+        if starts_list:
+            line = f"\n{line}"
+        if tidy and len("\n".join([*tidy, line])) > MAX_SUMMARY_CHARS:
+            break
+        tidy.append(line)
+    summary = "\n".join(tidy)
+    if len(summary) > MAX_SUMMARY_CHARS:  # one endless line
+        summary = summary[: MAX_SUMMARY_CHARS - 1].rstrip() + "…"
+    return summary
+
+
 def _is_truncated(response: object) -> bool:
     """True when Gemini stopped at the token ceiling, leaving the JSON unfinished."""
     candidates = getattr(response, "candidates", None) or []
@@ -246,6 +280,25 @@ is_event = False для:
 
 Відповідай ЛИШЕ валідним JSON згідно із заданою схемою. Без пояснень поза JSON."""
 
+# Added to the system prompt when the AI gets the full text: the Post then has to stand
+# on its own, so that a reader opens the link only in rare cases (#79)
+_FULL_TEXT_SUMMARY_PROMPT = """
+
+ПОЛЕ ua_summary — ти отримуєш повний текст статті. Читач має дізнатися з поста все
+головне, НЕ відкриваючи посилання:
+  • спочатку 1–2 речення: що сталося або що буде і що це означає для мешканця
+  • далі порожній рядок і 3–6 пунктів, кожен з нового рядка, на початку "• "
+  • у пунктах лише найцікавіша й найкорисніша конкретика: дати й години, адреси, ціни
+    й суми, умови, хто може скористатися, як записатися, що і з якого дня змінюється.
+    Найважливіше першим, один факт на пункт, без повторення вступу
+  • усе разом до 900 символів. Якщо в тексті довгий перелік (вулиці, адреси, графік),
+    дай найважливіше для Жешова і напиши, що повний перелік у статті
+  • якщо в статті мало фактів, вистачить вступу або менше пунктів. Не розтягуй
+  • лише факти з тексту: нічого не додумуй, числа, дати й назви передавай точно
+  • переказуй своїми словами, не перекладай статтю речення за реченням
+  • без HTML і Markdown, без закликів перейти за посиланням
+  • якщо is_interesting = False, вистачить одного короткого речення без пунктів"""
+
 _USER_PROMPT_TEMPLATE = """Дата запуску: {run_date}
 Категорія: {category}
 Заголовок (польською): {title}
@@ -255,9 +308,10 @@ _USER_PROMPT_TEMPLATE = """Дата запуску: {run_date}
 
 _LEAD_TEMPLATE = "Лід-абзац (польською): {summary}"
 
-# input=full in an eval Run (#55): the full text takes the lead's place when it starts
-# with the lead, as it does on both Sources; otherwise both are sent. The cap keeps a
-# long feature within the input the free tier comfortably allows (see #79)
+# In a Run with read_full_text and in an input=full eval Run the full text takes the
+# lead's place when it starts with the lead, as it does on both Sources; otherwise both
+# are sent. The cap keeps a long feature within the input the free tier comfortably
+# allows (see #79)
 _FULL_TEXT_TEMPLATE = "Повний текст (польською):\n{body}"
 MAX_BODY_CHARS = 8000
 
@@ -301,8 +355,11 @@ def _format_score(score: float) -> str:
     return str(int(score)) if score == int(score) else str(score)
 
 
-def _build_response_schema(min_score: float) -> dict[str, object]:
-    """Build the JSON Schema that Gemini will enforce for its response."""
+def _build_response_schema(min_score: float, *, full_text: bool = False) -> dict[str, object]:
+    """Build the JSON Schema that Gemini will enforce for its response.
+
+    ``full_text`` asks for the longer summary of ``_FULL_TEXT_SUMMARY_PROMPT``.
+    """
     threshold = _format_score(min_score)
     return {
         "type": "object",
@@ -335,7 +392,12 @@ def _build_response_schema(min_score: float) -> dict[str, object]:
             },
             "ua_summary": {
                 "type": "string",
-                "description": "2–3 sentence Ukrainian summary for Telegram post",
+                "description": (
+                    "Ukrainian summary that replaces reading the article: 1–2 sentences, "
+                    "a blank line, then 3–6 lines starting with '• ', one fact each"
+                    if full_text
+                    else "2–3 sentence Ukrainian summary for Telegram post"
+                ),
             },
             "reason": {
                 "type": "string",
@@ -475,6 +537,8 @@ class GeminiAIFilter:
         self._model = model
         self._system_prompt = _build_system_prompt(min_score)
         self._schema = _build_response_schema(min_score)
+        self._full_text_system_prompt = self._system_prompt + _FULL_TEXT_SUMMARY_PROMPT
+        self._full_text_schema = _build_response_schema(min_score, full_text=True)
 
     @_gemini_retry
     async def evaluate(
@@ -487,7 +551,8 @@ class GeminiAIFilter:
         """Send article to Gemini for evaluation and translation.
 
         ``body_pl``, the Article's full text, goes into the prompt in place of the lead
-        when it starts with it (after it otherwise), cut to ``MAX_BODY_CHARS``.
+        when it starts with it (after it otherwise), cut to ``MAX_BODY_CHARS``. The
+        summary is then a longer one that stands in for the Article.
         ``now`` replaces the clock as the Run date that relative dates resolve against.
 
         Raises:
@@ -505,13 +570,15 @@ class GeminiAIFilter:
         )
         raw_text = await self._generate(
             user_content,
-            system_prompt=self._system_prompt,
-            schema=self._schema,
-            max_output_tokens=_MAX_OUTPUT_TOKENS,
+            system_prompt=self._full_text_system_prompt if body_pl else self._system_prompt,
+            schema=self._full_text_schema if body_pl else self._schema,
+            max_output_tokens=_MAX_FULL_TEXT_OUTPUT_TOKENS if body_pl else _MAX_OUTPUT_TOKENS,
             subject=f"article {article.id}",
             article_id=article.id,
         )
         data = json.loads(raw_text)
+        if body_pl and isinstance(data.get("ua_summary"), str):
+            data["ua_summary"] = _tidy_summary(data["ua_summary"])
         # So a dropped Event date is logged against its Article
         with structlog.contextvars.bound_contextvars(article_id=article.id):
             return AIDecision(**data)

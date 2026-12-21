@@ -23,7 +23,7 @@ rzeszow-news.pl ─┘
 1. **Scraper** fetches the latest articles from both news sources using browser-like headers over HTTP/2 — with automatic retry on timeouts
 2. **Parser** extracts structured `Article` objects from raw HTML
 3. **Turso** (SQLite in the cloud) filters out articles already seen in previous runs
-4. **Gemini AI** scores each article (0–10) for relevance to Rzeszów residents, translates the title and summary into Ukrainian, flags whether it's a specific upcoming **event**, and assigns a category tag (concert / festival / sport / transport / other)
+4. **Gemini AI** reads the full text of each new article (the lead when the page cannot be read), scores it (0–10) for relevance to Rzeszów residents, translates the title, writes a Ukrainian summary with the key facts so readers rarely need the link, flags whether it's a specific upcoming **event**, and assigns a category tag (concert / festival / sport / transport / other)
 5. Articles scoring **≥ 7** are published to the Telegram channel — with a hashtag derived from the category tag and a link back to the original source (label follows the actual source domain); the rest are saved as `skipped`
 6. Articles flagged as an **event** are additionally cross-posted to a dedicated events channel, if `TELEGRAM_EVENTS_CHANNEL_ID` is configured (failure to post there is non-fatal — the main-channel post still goes out)
 7. Publishing stops early once `max_posts_per_run` is reached, so a backlog never floods the channel in one run — the rest is retried on the next run
@@ -43,6 +43,7 @@ src/rz_flow/
 ├── models.py          — typed data models: Article, AIDecision, PostRecord
 ├── sources/           — pluggable scrapers (NajnowszeScraper, RzeszowNewsScraper)
 ├── scraper.py         — async HTTP orchestrator with per-source error isolation
+├── article_body.py    — full text of each new article, with a fallback to the lead
 ├── parser.py          — HTML → Article[] (BeautifulSoup + lxml)
 ├── ai.py              — Gemini structured-output wrapper with retry & quota handling
 ├── storage.py         — TursoStorage (production) + InMemoryStorage (tests)

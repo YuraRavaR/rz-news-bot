@@ -182,7 +182,8 @@ _MAX_FULL_TEXT_OUTPUT_TOKENS = 2048
 # Post is never cut in the middle, which would lose its link
 MAX_SUMMARY_CHARS = 1500
 
-_BULLET = re.compile(r"^\s*[•*\-–—·]\s+")
+# "•" is always a bullet; a dash or asterisk only before a space ("-5°C" is a number)
+_BULLET = re.compile(r"^\s*(?:•\s*|[*\-–—·]\s+)")
 
 
 def _tidy_summary(text: str) -> str:
@@ -195,7 +196,7 @@ def _tidy_summary(text: str) -> str:
     tidy: list[str] = []
     for raw in lines:
         line = _BULLET.sub("• ", raw).strip()
-        if not line:
+        if line in ("", "•"):
             continue
         starts_list = line.startswith("• ") and tidy and not tidy[-1].lstrip().startswith("• ")
         if starts_list:

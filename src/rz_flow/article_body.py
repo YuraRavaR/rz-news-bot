@@ -7,6 +7,7 @@ it did before, and the run report says so.
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from dataclasses import dataclass
 from types import TracebackType
@@ -24,6 +25,10 @@ logger = structlog.get_logger(__name__)
 # After this many unreachable pages in a row a Source is not asked again in the Run: each
 # one costs several timeouts, and a site that blocks us should be left alone
 _MAX_UNREACHABLE_IN_A_ROW = 2
+
+# A page that trickles in never hits the HTTP timeout, so the whole reading, retries
+# included, has its own limit: above the ~50 s that three timed-out attempts take
+_MAX_SECONDS_PER_PAGE = 60.0
 
 # One unreadable page is an accident; from this many on, with none read, it is a pattern
 _MIN_FAILURES_TO_ALERT = 2
@@ -74,11 +79,14 @@ class BodyReader:
             self._failed[name] += 1
             return BodyReading(failure="site unreachable earlier in this run")
         try:
-            text = await fetch_body(source, self._client, article.url)
+            async with asyncio.timeout(_MAX_SECONDS_PER_PAGE):
+                text = await fetch_body(source, self._client, article.url)
         except Exception as exc:
             self._failed[name] += 1
-            if isinstance(exc, httpx.HTTPError):
+            if isinstance(exc, (httpx.HTTPError, TimeoutError)):
                 self._unreachable_in_a_row[name] += 1
+            else:  # gone or without a body: the site itself answered
+                self._unreachable_in_a_row[name] = 0
             logger.warning(
                 "article_body_not_read",
                 article_id=article.id,

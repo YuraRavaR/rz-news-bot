@@ -912,6 +912,12 @@ class TestTidySummary:
 
         assert _tidy_summary(raw) == "Вступ.\n\n• Один\n• Два\n• Три"
 
+    def test_bullet_without_a_space_is_a_bullet_and_an_empty_one_is_dropped(self) -> None:
+        assert _tidy_summary("Вступ.\n•Один\n• \n• Два\n•") == "Вступ.\n\n• Один\n• Два"
+
+    def test_minus_at_line_start_is_not_a_bullet(self) -> None:
+        assert _tidy_summary("Вночі:\n-5°C") == "Вночі:\n-5°C"
+
     def test_double_escaped_line_breaks_are_real_ones(self) -> None:
         assert _tidy_summary("Вступ.\\n• Один") == "Вступ.\n\n• Один"
 

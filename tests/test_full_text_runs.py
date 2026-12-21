@@ -4,6 +4,7 @@ The Article pages are frozen fixtures or failures served by respx; the AI is a m
 records what it was given, and the Bot API is mocked too.
 """
 
+import asyncio
 import json
 from collections import Counter
 from collections.abc import Iterator
@@ -166,6 +167,39 @@ async def test_unreachable_site_is_left_alone_after_two_pages_and_alerts(world: 
     assert stats.posted == 4
     [alert] = stats.alerts
     assert f"{_RZ24} (4)" in alert
+
+
+async def test_a_page_that_answers_between_timeouts_keeps_the_source_in_use(world: World) -> None:
+    articles = [_article(n) for n in range(4)]
+    slow = httpx.ConnectTimeout("slow")
+    world.page(articles[0]).mock(side_effect=slow)
+    world.page(articles[1]).respond(404)  # the site itself is up
+    world.page(articles[2]).mock(side_effect=slow)
+    world.page(articles[3]).respond(200, text=_PAGE)
+
+    await world.run(*articles)
+
+    assert [body is not None for body in world.bodies_given] == [False, False, False, True]
+
+
+async def test_page_that_never_finishes_does_not_hold_the_run(world: World) -> None:
+    articles = [_article(n) for n in range(3)]
+    requested: list[str] = []
+
+    async def trickle(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        await asyncio.sleep(30)  # each chunk arrives in time, the page never ends
+        return httpx.Response(200, text=_PAGE)
+
+    for article in articles:
+        world.page(article).mock(side_effect=trickle)
+
+    with patch("rz_flow.article_body._MAX_SECONDS_PER_PAGE", 0.05):
+        stats = await asyncio.wait_for(world.run(*articles), timeout=5)
+
+    assert requested == [a.url for a in articles[:2]]  # unreachable, like a timeout
+    assert world.bodies_given == [None, None, None]
+    assert stats.posted == 3
 
 
 async def test_one_readable_page_means_no_alert(world: World) -> None:

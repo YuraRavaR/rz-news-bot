@@ -1,0 +1,62 @@
+"""Words mixing Cyrillic and Latin letters: found, and repaired when a few letters are enough.
+
+Every mixed word here came from a real Gemini answer.
+"""
+
+import pytest
+
+from rz_flow.mixed_script import fix_letters, mixed_script_words, replace_words
+
+
+def test_finds_each_mixed_word_once_in_order() -> None:
+    text = "На ul. Krakowською przeзначено 15 млн, ще раз przeзначено."
+
+    assert mixed_script_words(text) == ["Krakowською", "przeзначено"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Філія Rzeszowskiego Domu Kultury на ul. Langiewicza",
+        "PKO-банк, T-Mobile, 2D-фільм, 120 zł, зв'язок, м'яч",
+        "",
+    ],
+)
+def test_words_in_one_alphabet_are_fine(text: str) -> None:
+    assert mixed_script_words(text) == []
+    assert fix_letters(text) == text
+
+
+@pytest.mark.parametrize(
+    ("broken", "fixed"),
+    [
+        ("осiedlu", "osiedlu"),  # "ос" by its sound, not "oc" by its look
+        ("Рzeszów", "Rzeszów"),
+        ("Бieszczadach", "Bieszczadach"),
+        ("Мaska", "Maska"),
+        ("Кrólowa", "Królowa"),
+        ("зi", "зі"),  # Latin "i"
+        ("кармбoль", "кармболь"),
+    ],
+)
+def test_a_few_wrong_letters_are_repaired(broken: str, fixed: str) -> None:
+    result = fix_letters(f"До {broken}, після.")
+
+    assert result == f"До {fixed}, після."
+    assert mixed_script_words(result) == []
+
+
+def test_a_word_of_twins_alone_goes_to_the_alphabet_of_most_letters() -> None:
+    assert fix_letters("Tак") == "Так"  # one Latin letter
+    assert fix_letters("Тak") == "Tak"  # one Cyrillic letter
+
+
+@pytest.mark.parametrize("word", ["przeзначено", "Krakowською", "поżyчку", "Людomira", "Ринкu"])
+def test_other_words_are_left_for_the_ai(word: str) -> None:
+    assert fix_letters(word) == word
+
+
+def test_replaces_whole_words_only() -> None:
+    fixes = {"zапис": "запис"}
+
+    assert replace_words("zапис, zаписи, (zапис)", fixes) == "запис, zаписи, (запис)"

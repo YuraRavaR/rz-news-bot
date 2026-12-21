@@ -936,3 +936,67 @@ class TestTidySummary:
 
         assert len(summary) == MAX_SUMMARY_CHARS
         assert summary.endswith("…")
+
+
+class TestMixedScript:
+    @patch("rz_flow.ai.genai.Client")
+    async def test_twin_letters_are_repaired_without_another_request(
+        self, mock_client_cls: MagicMock
+    ) -> None:
+        generate = AsyncMock(
+            return_value=_make_gemini_response(
+                {**VALID_AI_RESPONSE, "ua_title": "Театр Мaska", "ua_summary": "Концерт зi сцени."}
+            )
+        )
+        mock_client_cls.return_value.aio.models.generate_content = generate
+
+        decision = await GeminiAIFilter(api_key="fake-key").evaluate(_make_article())
+
+        assert decision.ua_title == "Театр Maska"
+        assert decision.ua_summary == "Концерт зі сцени."
+        assert generate.await_count == 1
+
+    @patch("rz_flow.ai.genai.Client")
+    async def test_repair_takes_the_form_of_the_right_alphabet(
+        self, mock_client_cls: MagicMock
+    ) -> None:
+        def fix(word: str, polish: str, ukrainian: str, name: bool) -> dict[str, object]:
+            return {
+                "word": word,
+                "polish": polish,
+                "ukrainian": ukrainian,
+                "in_polish_name": name,
+            }
+
+        generate = AsyncMock(
+            return_value=_make_gemini_response(
+                {
+                    "fixes": [
+                        fix("осiedlu", "osiedlu", "районі", True),
+                        fix("przeзначено", "przeznaczono", "призначено", False),
+                        fix("Zапис", "Zapis", "Zапис", False),  # still mixed
+                        fix("zаписано", "zapisano", "записано 15 млн", False),  # not one word
+                        fix("Вступ", "Wstęp", "Кінець", False),  # not asked for
+                    ]
+                }
+            )
+        )
+        mock_client_cls.return_value.aio.models.generate_content = generate
+
+        fixes = await GeminiAIFilter(api_key="fake-key").repair_words(
+            "Текст", ["осiedlu", "przeзначено", "Zапис", "zаписано", "Krakowською"]
+        )
+
+        assert fixes == {"осiedlu": "osiedlu", "przeзначено": "призначено"}
+
+    @patch("rz_flow.ai.genai.Client")
+    async def test_repair_makes_one_attempt(self, mock_client_cls: MagicMock) -> None:
+        generate = AsyncMock(
+            side_effect=genai_errors.ServerError(503, {"error": {"message": "busy"}})
+        )
+        mock_client_cls.return_value.aio.models.generate_content = generate
+
+        with pytest.raises(GeminiUnavailableError):
+            await GeminiAIFilter(api_key="fake-key").repair_words("Текст", ["осiedlu"])
+
+        assert generate.await_count == 1

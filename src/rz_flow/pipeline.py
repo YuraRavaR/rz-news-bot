@@ -25,6 +25,7 @@ from rz_flow.config import Settings
 from rz_flow.dedup import NearMatch, Original, SlugOf, StoryIndex
 from rz_flow.errors import DeferralError, PublishingRecordError
 from rz_flow.flow_config import FlowConfig, SourceConfig
+from rz_flow.mixed_script import mixed_script_words, replace_words
 from rz_flow.models import AIDecision, Article, Decision, PriorRecord, StopSignal
 from rz_flow.scraper import fetch_articles
 from rz_flow.sources import ScraperSource, get_active_sources
@@ -139,6 +140,8 @@ class ArticleRunEntry:
     near_match: NearMatch | None = None
     # Why the full text could not be read, so the AI judged the title and lead
     body_failure: str | None = None
+    # Words of the Post that still mix Cyrillic and Latin letters
+    broken_words: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -563,6 +566,7 @@ class Pipeline:
         # Set once the Publishing record is written: what to restore on a Deferral
         marked_publishing = False
         previous_record: PriorRecord | None = None
+        broken_words: list[str] = []
 
         log = logger.bind(article_id=article.id, category=article.category.value)
 
@@ -588,6 +592,7 @@ class Pipeline:
             )
 
             if should_publish:
+                ai_decision, broken_words = await self._repair_mixed_words(ai_decision, log)
                 if dry_run:
                     channels = ["main", "events"] if route_to_events else ["main"]
                     log.info(
@@ -672,6 +677,7 @@ class Pipeline:
                     ai_ua_summary=ai_decision.ua_summary if ai_decision else None,
                     near_match=near_match,
                     body_failure=body.failure,
+                    broken_words=broken_words,
                 )
             )
             return exc.stop_signal
@@ -695,6 +701,7 @@ class Pipeline:
                     ai_ua_summary=ai_decision.ua_summary if ai_decision else None,
                     near_match=near_match,
                     body_failure=body.failure,
+                    broken_words=broken_words,
                 )
             )
             await self._save_body(article, body, log)
@@ -733,6 +740,7 @@ class Pipeline:
                 events_error=events_error,
                 near_match=near_match,
                 body_failure=body.failure,
+                broken_words=broken_words,
             )
         )
 
@@ -756,6 +764,34 @@ class Pipeline:
             return StopSignal.CAP_REACHED
 
         return StopSignal.CONTINUE
+
+    async def _repair_mixed_words(
+        self, decision: AIDecision, log: structlog.stdlib.BoundLogger
+    ) -> tuple[AIDecision, list[str]]:
+        """The decision with its mixed-alphabet words repaired, and the words that were not.
+
+        Costs one Gemini request, and only for a Post that has such words. Nothing here
+        holds the Post back: on any failure it goes out as it is and the run report names
+        the words.
+        """
+        text = f"{decision.ua_title}\n\n{decision.ua_summary}"
+        words = mixed_script_words(text)
+        if not words:
+            return decision, []
+        try:
+            fixes = await self.ai_filter.repair_words(text, words)
+        except Exception as exc:
+            log.warning("word_repair_failed", words=words, error=f"{type(exc).__name__}: {exc}")
+            return decision, words
+        left = [word for word in words if word not in fixes]
+        log.info("words_repaired", fixes=fixes, left=left)
+        repaired = decision.model_copy(
+            update={
+                "ua_title": replace_words(decision.ua_title, fixes),
+                "ua_summary": replace_words(decision.ua_summary, fixes),
+            }
+        )
+        return repaired, left
 
     async def _release_publishing(
         self,

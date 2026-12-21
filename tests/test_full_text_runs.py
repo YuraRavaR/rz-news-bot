@@ -57,6 +57,7 @@ class World:
     router: respx.MockRouter
     storage: InMemoryStorage = field(default_factory=InMemoryStorage)
     evaluate: AsyncMock = field(default_factory=lambda: AsyncMock(return_value=_decision()))
+    repair_words: AsyncMock = field(default_factory=AsyncMock)
     posts: list[str] = field(default_factory=list)
 
     def page(self, article: Article) -> respx.Route:
@@ -93,7 +94,7 @@ class World:
             # Listings are newest first; a Run takes the oldest first
             listed = list(reversed(articles))
             fetch.return_value = (listed, dict(Counter(a.source_name for a in listed)))
-            ai_cls.return_value = MagicMock(evaluate=self.evaluate)
+            ai_cls.return_value = MagicMock(evaluate=self.evaluate, repair_words=self.repair_words)
             pipeline = Pipeline(settings=settings, storage=self.storage, flow_config=config)
             return await pipeline.run(dry_run=dry_run)
 
@@ -246,6 +247,60 @@ async def test_turned_off_no_page_is_requested(world: World) -> None:
     assert not route.called
     assert world.bodies_given == [None]
     assert "Повний текст" not in _build_run_report(stats, dry_run=False)
+
+
+def _broken_decision(**changes: object) -> AIDecision:
+    broken = {"ua_title": "Zапис відкрито", "ua_summary": "Вступ.\n\n• Філія на Krakowською"}
+    return _decision().model_copy(update={**broken, **changes})
+
+
+async def test_mixed_words_are_repaired_before_the_post(world: World) -> None:
+    article = _article(1)
+    world.page(article).respond(200, text=_PAGE)
+    world.evaluate.return_value = _broken_decision()
+    world.repair_words.return_value = {"Zапис": "Запис", "Krakowською": "Krakowską"}
+
+    stats = await world.run(article)
+
+    [post] = world.posts
+    assert "Запис відкрито" in post
+    assert "• Філія на Krakowską" in post
+    record = world.storage.get_record(article.id)
+    assert record is not None
+    assert record.ua_title == "Запис відкрито"
+    assert "Мішані літери" not in _build_run_report(stats, dry_run=False)
+
+
+@pytest.mark.parametrize(
+    "answer", [{"return_value": {}}, {"side_effect": GeminiUnavailableError("503")}]
+)
+async def test_unrepaired_words_do_not_hold_the_post_and_are_reported(
+    world: World, answer: dict[str, object]
+) -> None:
+    article = _article(1)
+    world.page(article).respond(200, text=_PAGE)
+    world.evaluate.return_value = _broken_decision()
+    world.repair_words.configure_mock(**answer)
+
+    stats = await world.run(article)
+
+    assert len(world.posts) == 1
+    assert stats.posted == 1
+    assert stats.deferred == 0
+    assert "Мішані літери в пості</b>: Zапис, Krakowською" in _build_run_report(
+        stats, dry_run=False
+    )
+
+
+async def test_no_repair_request_for_a_clean_post_or_a_skipped_article(world: World) -> None:
+    clean, skipped = _article(1), _article(2)
+    world.page(clean).respond(200, text=_PAGE)
+    world.page(skipped).respond(200, text=_PAGE)
+    world.evaluate.side_effect = [_decision(), _broken_decision(is_interesting=False, score=2.0)]
+
+    await world.run(clean, skipped)
+
+    world.repair_words.assert_not_awaited()
 
 
 def test_committed_config_reads_the_full_text() -> None:

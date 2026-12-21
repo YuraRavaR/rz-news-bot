@@ -350,6 +350,10 @@ def _article_run_report_lines(entry: "ArticleRunEntry") -> list[str]:
             f"<b>Повний текст</b>: не прочитано ({_html_escape(entry.body_failure)}), "
             "оцінено за заголовком і лідом"
         )
+    if entry.broken_words:
+        detail_lines.append(
+            f"<b>Мішані літери в пості</b>: {_html_escape(', '.join(entry.broken_words))}"
+        )
     if entry.ai_reason:
         detail_lines.append(f"<b>AI</b>: {_html_escape(_admin_snippet(entry.ai_reason))}")
     if entry.ai_ua_summary:

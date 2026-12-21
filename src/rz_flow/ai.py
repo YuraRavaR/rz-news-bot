@@ -38,6 +38,7 @@ from tenacity import (
 )
 
 from rz_flow.errors import DeferralError
+from rz_flow.mixed_script import fix_letters
 from rz_flow.models import (
     AIDecision,
     Article,
@@ -299,9 +300,14 @@ _FULL_TEXT_SUMMARY_PROMPT = """
   • не повторюй у пунктах вступ і не пиши порожніх порад ("варто перевірити заздалегідь")
   • усе разом до 900 символів, з повним переліком до 1200. Якщо в статті мало фактів,
     вистачить вступу або менше пунктів. Не розтягуй
-  • лише факти з тексту: нічого не додумуй, числа й дати передавай точно
+  • лише факти з тексту: нічого не додумуй, числа й дати передавай точно, без округлення
+  • число давай лише разом з тим, чого воно стосується в тексті: та сама величина, а для
+    відсотка те саме ціле ("30% усіх місць", а не "30% дитячих місць"). Якщо з тексту
+    неясно, чого стосується число, пропусти його
   • назви вулиць, зупинок, закладів і організацій пиши польською, як у тексті
     (ul. Langiewicza); назви міст українською
+  • усе інше перекладай, навіть у програмі заходів: "warsztaty ceramiczne" — це
+    "майстер-клас із кераміки", "biuro zawodów" — "офіс змагань"
   • переказуй своїми словами, не перекладай статтю речення за реченням
   • без HTML і Markdown, без закликів перейти за посиланням
   • якщо is_interesting = False, вистачить одного короткого речення без пунктів"""
@@ -505,6 +511,60 @@ _CALENDAR_RESPONSE_SCHEMA: dict[str, object] = {
     "required": ["entries"],
 }
 
+# ── Repairing words that mix alphabets ────────────────────────────────────────
+_REPAIR_SYSTEM_PROMPT = """\
+Ти — коректор українського Telegram-каналу міста Жешув (Польща). У тексті поста є
+зіпсовані слова: у них кирилиця впереміш з латиницею. Для КОЖНОГО слова зі списку поверни:
+  • word — зіпсоване слово, скопійоване точно
+  • polish — це слово польською, латиницею, у відмінку сусідніх польських слів
+  • ukrainian — його український переклад, кирилицею, у роді й відмінку, яких вимагає
+    речення: "wykonано" → "виконано", "bibliotekі" → "бібліотеки"
+  • in_polish_name — True, лише якщо в тексті це частина назви, яку написано польською:
+    вулиці, району, закладу, організації, твору ("ul. Lwowськa", "Teatr Мaska").
+    False для звичайних слів речення: дієслів, іменників, прикметників
+Кожна форма — одне слово, без пояснень.
+
+Відповідай ЛИШЕ валідним JSON згідно із заданою схемою. Без пояснень поза JSON."""
+
+_REPAIR_USER_PROMPT_TEMPLATE = """Текст поста:
+{text}
+
+Зіпсовані слова: {words}"""
+
+_REPAIR_RESPONSE_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {
+        "fixes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "word": {"type": "string", "description": "The broken word, copied exactly"},
+                    "polish": {"type": "string", "description": "The word in Polish, Latin only"},
+                    "ukrainian": {
+                        "type": "string",
+                        "description": "The word in Ukrainian, Cyrillic only",
+                    },
+                    "in_polish_name": {
+                        "type": "boolean",
+                        "description": "True only when it is part of a name written in Polish",
+                    },
+                },
+                "required": ["word", "polish", "ukrainian", "in_polish_name"],
+            },
+        },
+    },
+    "required": ["fixes"],
+}
+
+_MAX_REPAIR_OUTPUT_TOKENS = 1024
+
+# One word of one alphabet, a hyphen or an apostrophe inside allowed: a "fix" can never
+# bring a number or a sentence into the Post
+_POLISH_WORD = re.compile(r"[A-Za-zĄąĆćĘęŁłŃńÓóŚśŹźŻż]+(?:[-'’][A-Za-zĄąĆćĘęŁłŃńÓóŚśŹźŻż]+)*")
+_UKRAINIAN_WORD = re.compile(r"[А-ЩЬЮЯҐЄІЇа-щьюяґєії]+(?:[-'ʼ’][А-ЩЬЮЯҐЄІЇа-щьюяґєії]+)*")
+
+
 # One short Ukrainian title per entry; a weekend lists a few dozen at most
 _MAX_CALENDAR_OUTPUT_TOKENS = 4096
 
@@ -586,6 +646,9 @@ class GeminiAIFilter:
         data = json.loads(raw_text)
         if body_pl and isinstance(data.get("ua_summary"), str):
             data["ua_summary"] = _tidy_summary(data["ua_summary"])
+        for field in ("ua_title", "ua_summary"):
+            if isinstance(data.get(field), str):
+                data[field] = fix_letters(data[field])
         # So a dropped Event date is logged against its Article
         with structlog.contextvars.bound_contextvars(article_id=article.id):
             return AIDecision(**data)
@@ -653,6 +716,34 @@ class GeminiAIFilter:
                     )
             verdicts.append(answer.model_copy(update={"id": entry.id, "same_as": same_as}))
         return verdicts
+
+    async def repair_words(self, text: str, words: list[str]) -> dict[str, str]:
+        """The correct form of each of ``words``, which mix two alphabets in ``text``.
+
+        One request and no retry: a Post with a broken word is better than a held one. A
+        word without a usable answer is left out. Only the words change, so the facts in
+        the text cannot. Raises the same errors as ``evaluate``.
+        """
+        raw_text = await self._generate(
+            _REPAIR_USER_PROMPT_TEMPLATE.format(
+                text=text, words=json.dumps(words, ensure_ascii=False)
+            ),
+            system_prompt=_REPAIR_SYSTEM_PROMPT,
+            schema=_REPAIR_RESPONSE_SCHEMA,
+            max_output_tokens=_MAX_REPAIR_OUTPUT_TOKENS,
+            subject=f"{len(words)} words to repair",
+        )
+        fixes: dict[str, str] = {}
+        for item in json.loads(raw_text)["fixes"]:
+            word = item["word"]
+            # The model names the kind of word more reliably than it picks the alphabet
+            if item["in_polish_name"]:
+                fixed, alphabet = item["polish"], _POLISH_WORD
+            else:
+                fixed, alphabet = item["ukrainian"], _UKRAINIAN_WORD
+            if word in words and alphabet.fullmatch(fixed):
+                fixes[word] = fixed
+        return fixes
 
     async def _generate(
         self,

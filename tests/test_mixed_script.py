@@ -1,6 +1,6 @@
-"""Words mixing Cyrillic and Latin letters: found, and repaired when a few letters are enough.
+"""Words mixing alphabets: found, and repaired when a few letters are enough.
 
-Every mixed word here came from a real Gemini answer.
+The Cyrillic and Latin mixes and "дозвоλяючи" came from real Gemini answers.
 """
 
 import pytest
@@ -19,6 +19,7 @@ def test_finds_each_mixed_word_once_in_order() -> None:
     [
         "Філія Rzeszowskiego Domu Kultury на ul. Langiewicza",
         "PKO-банк, T-Mobile, 2D-фільм, 120 zł, зв'язок, м'яч",
+        "PM10: 85 μg/m³, 85 μг/м³, 5 μm, 10 kΩ, β-каротин",  # Greek units and symbols
         "",
     ],
 )
@@ -37,6 +38,11 @@ def test_words_in_one_alphabet_are_fine(text: str) -> None:
         ("Кrólowa", "Królowa"),
         ("зi", "зі"),  # Latin "i"
         ("кармбoль", "кармболь"),
+        ("дозвоλяючи", "дозволяючи"),  # Greek "λ"
+        ("Πослуги", "Послуги"),
+        ("μи", "ми"),  # not a unit
+        ("дозвоλяючi", "дозволяючі"),  # Greek "λ" and Latin "i"
+        ("Rzeszοwa", "Rzeszowa"),  # Greek "ο"
     ],
 )
 def test_a_few_wrong_letters_are_repaired(broken: str, fixed: str) -> None:
@@ -51,9 +57,21 @@ def test_a_word_of_twins_alone_goes_to_the_alphabet_of_most_letters() -> None:
     assert fix_letters("Тak") == "Tak"  # one Cyrillic letter
 
 
-@pytest.mark.parametrize("word", ["przeзначено", "Krakowською", "поżyчку", "Людomira", "Ринкu"])
+@pytest.mark.parametrize(
+    "word",
+    [
+        "przeзначено",
+        "Krakowською",
+        "поżyчку",
+        "Людomira",
+        "Ринкu",
+        "зустріψ",  # no obvious counterpart
+        "Ρodkarpacia",  # Greek "Ρ" looks like "P" and sounds like "R"
+    ],
+)
 def test_other_words_are_left_for_the_ai(word: str) -> None:
     assert fix_letters(word) == word
+    assert mixed_script_words(word) == [word]
 
 
 def test_replaces_whole_words_only() -> None:

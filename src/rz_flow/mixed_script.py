@@ -1,5 +1,5 @@
-"""Words that mix Cyrillic and Latin letters, which Gemini now and then writes in a
-Ukrainian text full of Polish names ("przeзначено", "осiedlu", "Krakowською").
+"""Words that mix Cyrillic, Latin or Greek letters, which Gemini now and then writes in a
+Ukrainian text full of Polish names ("przeзначено", "осiedlu", "дозвоλяючи").
 
 A prompt rule did not help (#93), so the code finds them. Two kinds are repaired here for
 free: a Polish word that only starts in Cyrillic, and a word with a few letters from the
@@ -13,6 +13,10 @@ from collections.abc import Mapping
 _WORD = re.compile(r"[^\W\d_]+(?:['ʼ’][^\W\d_]+)*")
 _CYRILLIC = re.compile(r"[\u0400-\u04FF]")
 _LATIN = re.compile(r"[A-Za-z\u00C0-\u024F]")
+_GREEK = re.compile(r"[\u0370-\u03FF\u1F00-\u1FFF]")
+# Units that are right as they are: "μg", "мкг" written as "μг", "kΩ". Swapping the
+# letter would turn micrograms into milligrams
+_GREEK_UNIT = re.compile(r"μ(?:[gmslLAVWF]|Sv|[гмлс]|Зв)|[kMкМ]Ω")
 
 # A Polish word whose first one or two letters came out in Cyrillic, by their sound:
 # "осiedlu", "Рzeszów", "Бieszczadach". Further in, the word may as well be Ukrainian
@@ -24,16 +28,23 @@ _BY_SOUND = str.maketrans(_SOUNDS)
 # Anywhere else only letters that both look and sound the same are swapped
 _CYRILLIC_TWINS = "АЕІКМОТаеікмот"
 _LATIN_TWINS = "AEIKMOTaeikmot"
-_TO_LATIN = str.maketrans(_CYRILLIC_TWINS, _LATIN_TWINS)
-_TO_CYRILLIC = str.maketrans(_LATIN_TWINS, _CYRILLIC_TWINS)
+# Greek letters with one obvious counterpart. "Ρ" has none in Latin: it looks like "P"
+# and sounds like "R"
+_TO_LATIN = str.maketrans(_CYRILLIC_TWINS + "ΑΕΙΚΜΟΤαδικμοπστφ", _LATIN_TWINS + "AEIKMOTadikmopstf")
+_TO_CYRILLIC = str.maketrans(
+    _LATIN_TWINS + "ΑΓΔΕΖΙΚΛΜΟΠΡΣΤΦΧαγδζικλμοπρσςτφχ",
+    _CYRILLIC_TWINS + "АГДЕЗІКЛМОПРСТФХагдзіклмопрсстфх",
+)
 
 
 def _is_mixed(word: str) -> bool:
-    return bool(_CYRILLIC.search(word) and _LATIN.search(word))
+    if _GREEK_UNIT.fullmatch(word):
+        return False
+    return sum(bool(a.search(word)) for a in (_CYRILLIC, _LATIN, _GREEK)) > 1
 
 
 def mixed_script_words(text: str) -> list[str]:
-    """The words with letters of both alphabets, each once, in the order they appear."""
+    """The words with letters of more than one alphabet, each once, in the order they appear."""
     return list(dict.fromkeys(w for w in _WORD.findall(text) if _is_mixed(w)))
 
 

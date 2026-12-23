@@ -308,6 +308,18 @@ async def test_unrepaired_words_do_not_hold_the_post_and_are_reported(
     )
 
 
+async def test_a_greek_letter_that_stays_is_reported(world: World) -> None:
+    article = _article(1)
+    world.page(article).respond(200, text=_PAGE)
+    world.evaluate.return_value = _broken_decision(ua_title="Нова зустріψ", ua_summary="Вступ.")
+    world.repair_words.return_value = {}
+
+    stats = await world.run(article)
+
+    assert len(world.posts) == 1
+    assert "Мішані літери в пості</b>: зустріψ" in _build_run_report(stats, dry_run=False)
+
+
 async def test_no_repair_request_for_a_clean_post_or_a_skipped_article(world: World) -> None:
     clean, skipped = _article(1), _article(2)
     world.page(clean).respond(200, text=_PAGE)

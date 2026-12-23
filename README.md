@@ -46,7 +46,7 @@ src/rz_flow/
 ├── article_body.py    — full text of each new article, with a fallback to the lead
 ├── parser.py          — HTML → Article[] (BeautifulSoup + lxml)
 ├── ai.py              — Gemini structured-output wrapper with retry & quota handling
-├── mixed_script.py    — finds words mixing Cyrillic and Latin letters in the AI's text
+├── mixed_script.py    — finds words mixing Cyrillic, Latin or Greek letters in the AI's text
 ├── storage.py         — TursoStorage (production) + InMemoryStorage (tests)
 ├── telegram.py        — Telegram Bot API publisher
 ├── pipeline.py        — pipeline orchestrator: scrape → filter → AI → publish → save

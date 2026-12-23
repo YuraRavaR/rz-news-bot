@@ -14,9 +14,13 @@ _WORD = re.compile(r"[^\W\d_]+(?:['ʼ’][^\W\d_]+)*")
 _CYRILLIC = re.compile(r"[\u0400-\u04FF]")
 _LATIN = re.compile(r"[A-Za-z\u00C0-\u024F]")
 _GREEK = re.compile(r"[\u0370-\u03FF\u1F00-\u1FFF]")
-# Units that are right as they are: "μg", "мкг" written as "μг", "kΩ". Swapping the
-# letter would turn micrograms into milligrams
-_GREEK_UNIT = re.compile(r"μ(?:[gmslLAVWF]|Sv|[гмлс]|Зв)|[kMкМ]Ω")
+# Units and symbols that are right as they are: "μg", "мкг" written as "μг", "kΩ", "ΔT".
+# Swapping the letter would turn micrograms into milligrams
+_GREEK_UNIT = re.compile(
+    r"μ(?:[gmslLAVWFHTCJN]|Pa|Sv|Gy|Bq|mol|[гмлсАВФ]|Вт|Па|Зв|Гр|Бк|моль)"
+    r"|[mkMGмкМГ]Ω"
+    r"|Δ[A-Za-zА-Яа-я]"
+)
 
 # A Polish word whose first one or two letters came out in Cyrillic, by their sound:
 # "осiedlu", "Рzeszów", "Бieszczadach". Further in, the word may as well be Ukrainian
@@ -25,7 +29,8 @@ _SOUNDS = dict(zip("абвгдезиіклмнопрстуфц", "abwgdezyiklmno
 _SOUNDS |= {cyrillic.upper(): latin.upper() for cyrillic, latin in _SOUNDS.items()}
 _BY_SOUND = str.maketrans(_SOUNDS)
 
-# Anywhere else only letters that both look and sound the same are swapped
+# Anywhere else a Cyrillic and a Latin letter are swapped only when they both look and
+# sound the same
 _CYRILLIC_TWINS = "АЕІКМОТаеікмот"
 _LATIN_TWINS = "AEIKMOTaeikmot"
 # Greek letters with one obvious counterpart. "Ρ" has none in Latin: it looks like "P"
@@ -40,7 +45,7 @@ _TO_CYRILLIC = str.maketrans(
 def _is_mixed(word: str) -> bool:
     if _GREEK_UNIT.fullmatch(word):
         return False
-    return sum(bool(a.search(word)) for a in (_CYRILLIC, _LATIN, _GREEK)) > 1
+    return sum(bool(alphabet.search(word)) for alphabet in (_CYRILLIC, _LATIN, _GREEK)) > 1
 
 
 def mixed_script_words(text: str) -> list[str]:

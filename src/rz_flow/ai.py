@@ -723,7 +723,7 @@ class GeminiAIFilter:
         return verdicts
 
     async def repair_words(self, text: str, words: list[str]) -> dict[str, str]:
-        """The correct form of each of ``words``, which mix two alphabets in ``text``.
+        """The correct form of each of ``words``, which mix alphabets in ``text``.
 
         One request and no retry: a Post with a broken word is better than a held one. A
         word without a usable answer is left out. Only the words change, so the facts in

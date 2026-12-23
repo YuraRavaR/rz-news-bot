@@ -20,6 +20,7 @@ def test_finds_each_mixed_word_once_in_order() -> None:
         "Філія Rzeszowskiego Domu Kultury на ul. Langiewicza",
         "PKO-банк, T-Mobile, 2D-фільм, 120 zł, зв'язок, м'яч",
         "PM10: 85 μg/m³, 85 μг/м³, 5 μm, 10 kΩ, β-каротин",  # Greek units and symbols
+        "3 μmol, 3 μмоль, 20 μPa, 2 μГр, 5 mΩ, ΔT",
         "",
     ],
 )

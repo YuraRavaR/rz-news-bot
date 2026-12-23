@@ -68,7 +68,8 @@ class TestSettingsDefaults:
         assert "gemini_model" not in s.model_dump()
 
     @pytest.mark.parametrize(
-        ("value", "expected"), [("true", True), ("false", False), ("", None), (" ", None)]
+        ("value", "expected"),
+        [("true", True), ("false", False), ("", None), (" ", None), (" false ", False)],
     )
     def test_read_full_text_switch(
         self, monkeypatch: pytest.MonkeyPatch, value: str, expected: bool | None

@@ -83,7 +83,7 @@ class Settings(BaseSettings):
     @classmethod
     def _blank_is_unset(cls, v: object) -> object:
         # GitHub Actions passes an unset repository variable as an empty string
-        return None if isinstance(v, str) and not v.strip() else v
+        return (v.strip() or None) if isinstance(v, str) else v
 
     @property
     def is_production(self) -> bool:

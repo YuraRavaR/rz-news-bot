@@ -140,7 +140,7 @@ class ArticleRunEntry:
     near_match: NearMatch | None = None
     # Why the full text could not be read, so the AI judged the title and lead
     body_failure: str | None = None
-    # Words of the Post that still mix Cyrillic and Latin letters
+    # Words of the Post that still mix alphabets
     broken_words: list[str] = field(default_factory=list)
 
 

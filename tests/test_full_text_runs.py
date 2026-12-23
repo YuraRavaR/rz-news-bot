@@ -64,7 +64,11 @@ class World:
         return self.router.get(article.url)
 
     async def run(
-        self, *articles: Article, full_text: bool = True, dry_run: bool = False
+        self,
+        *articles: Article,
+        full_text: bool = True,
+        override: bool | None = None,
+        dry_run: bool = False,
     ) -> PipelineStats:
         config = FlowConfig(
             sources=[
@@ -86,6 +90,7 @@ class World:
             gemini_api_key="fake-key",
             turso_database_url="libsql://fake.turso.io",
             turso_auth_token="fake-token",
+            read_full_text=override,
         )
         with (
             patch("rz_flow.pipeline.fetch_articles", new_callable=AsyncMock) as fetch,
@@ -247,6 +252,17 @@ async def test_turned_off_no_page_is_requested(world: World) -> None:
     assert not route.called
     assert world.bodies_given == [None]
     assert "Повний текст" not in _build_run_report(stats, dry_run=False)
+
+
+@pytest.mark.parametrize("override", [True, False])
+async def test_the_env_switch_beats_the_config_file(world: World, override: bool) -> None:
+    article = _article(1)
+    route = world.page(article).respond(200, text=_PAGE)
+
+    await world.run(article, full_text=not override, override=override)
+
+    assert route.called is override
+    assert [body is not None for body in world.bodies_given] == [override]
 
 
 def _broken_decision(**changes: object) -> AIDecision:

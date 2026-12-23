@@ -67,6 +67,16 @@ class TestSettingsDefaults:
 
         assert "gemini_model" not in s.model_dump()
 
+    @pytest.mark.parametrize(
+        ("value", "expected"), [("true", True), ("false", False), ("", None), (" ", None)]
+    )
+    def test_read_full_text_switch(
+        self, monkeypatch: pytest.MonkeyPatch, value: str, expected: bool | None
+    ) -> None:
+        """GitHub Actions passes an unset variable as "", which must mean "not set"."""
+        monkeypatch.setenv("READ_FULL_TEXT", value)
+        assert _make_settings().read_full_text is expected
+
     def test_default_ai_min_score(self) -> None:
         """ai_min_score defaults to 7.0 when not overridden."""
         s = _make_settings()

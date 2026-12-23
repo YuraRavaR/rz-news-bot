@@ -244,6 +244,12 @@ class Pipeline:
         else:
             logger.info("events_channel_not_configured")
 
+    @property
+    def _read_full_text(self) -> bool:
+        """Which version of the Posts this Run makes: READ_FULL_TEXT, else config.yaml."""
+        override = self.settings.read_full_text
+        return self.flow_config.pipeline.read_full_text if override is None else override
+
     async def run(self, dry_run: bool = False) -> PipelineStats:
         """Execute the full pipeline and return statistics.
 
@@ -276,6 +282,7 @@ class Pipeline:
             ],
             model=self.flow_config.pipeline.gemini_model,
             min_score=self.settings.ai_min_score,
+            read_full_text=self._read_full_text,
         )
         # Before scraping, so a Publishing Article is resolved even after it has
         # dropped off its Source's listing page.
@@ -326,7 +333,7 @@ class Pipeline:
         bodies = BodyReader(
             [s for s, _ in source_pairs],
             timeout=self.settings.scraper_timeout,
-            enabled=self.flow_config.pipeline.read_full_text,
+            enabled=self._read_full_text,
         )
         async with bodies:
             for i, article in enumerate(new_articles):

@@ -202,6 +202,7 @@ Environment variables:
 |---|---|---|
 | `AI_MIN_SCORE` | `7` | Minimum Gemini score (0–10) to publish |
 | `SCRAPER_TIMEOUT` | `15` | HTTP timeout per source (seconds) |
+| `READ_FULL_TEXT` | unset | `true`: Posts sum up the whole Article; `false`: title and lead only. Overrides `pipeline.read_full_text` in `config.yaml`. In GitHub Actions it is a repository variable: `gh variable set READ_FULL_TEXT --body false`, effective from the next Run, production and staging alike; `gh variable delete READ_FULL_TEXT` goes back to `config.yaml` |
 | `APP_ENV` | `production` | Set to `development` to suppress crash/quota Telegram alerts (used for local runs); use CLI `--dry-run` to skip real publishing |
 
 ---

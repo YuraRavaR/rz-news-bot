@@ -1212,3 +1212,17 @@ class TestPeriodCountsContract:
         counts = await any_storage.period_counts(self._START, self._END)
 
         assert (counts.by_prefix, counts.events_posted, counts.events_posted_undated) == ({}, 0, 0)
+
+
+class TestArticleBodyContract:
+    async def test_body_is_kept_and_replaced(
+        self, any_storage: InMemoryStorage | TursoStorage
+    ) -> None:
+        await any_storage.save_body("rz24/A", "Stary tekst.")
+        await any_storage.save_body("rz24/A", "Nowy tekst.")
+
+        if isinstance(any_storage, InMemoryStorage):
+            assert any_storage.get_body("rz24/A") == "Nowy tekst."
+            return
+        result = await any_storage._get_client().execute("SELECT id, body_pl FROM article_bodies")
+        assert result.rows == [("rz24/A", "Nowy tekst.")]

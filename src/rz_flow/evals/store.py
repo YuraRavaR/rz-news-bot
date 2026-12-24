@@ -13,7 +13,12 @@ from datetime import UTC, datetime
 
 from rz_flow.evals.models import EvalCandidate, EvalCase, EvalInput, EvalResult, EvalRun
 from rz_flow.models import Category, Decision
-from rz_flow.storage import TursoClient, create_eval_tables, iso_or_none
+from rz_flow.storage import (
+    TursoClient,
+    create_eval_tables,
+    iso_or_none,
+    save_article_body,
+)
 
 # Posted (Unconfirmed counts as posted) or Skipped. Repeats were never judged,
 # Errors have no answer, and rows from before 2026-10-29 have no stored lead.
@@ -123,14 +128,7 @@ class TursoEvalStore:
         return [by_id[i] for i in ids if i in by_id]
 
     async def save_body(self, article_id: str, body_pl: str) -> None:
-        await self._client.execute(
-            """
-            INSERT INTO article_bodies (id, body_pl, fetched_at) VALUES (?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                body_pl = excluded.body_pl, fetched_at = excluded.fetched_at
-            """,
-            [article_id, body_pl, datetime.now(UTC).isoformat()],
-        )
+        await save_article_body(self._client, article_id, body_pl)
 
     async def save_result(self, result: EvalResult) -> None:
         run = result.run

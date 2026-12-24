@@ -107,6 +107,9 @@ jobs:
           TELEGRAM_STAGING_CHANNEL_ID: ${{ secrets.TELEGRAM_STAGING_CHANNEL_ID }}
           TELEGRAM_STAGING_EVENTS_CHANNEL_ID: ${{ secrets.TELEGRAM_STAGING_EVENTS_CHANNEL_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # Switches the Post version without a commit: true = whole Article, false =
+          # title and lead. Unset = config.yaml pipeline.read_full_text
+          READ_FULL_TEXT: ${{ vars.READ_FULL_TEXT }}
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           TURSO_STAGING_DATABASE_URL: ${{ secrets.TURSO_STAGING_DATABASE_URL }}

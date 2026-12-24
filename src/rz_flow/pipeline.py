@@ -20,10 +20,12 @@ from datetime import UTC, datetime, timedelta
 import structlog
 
 from rz_flow.ai import GeminiAIFilter
+from rz_flow.article_body import BodyReader, BodyReading
 from rz_flow.config import Settings
 from rz_flow.dedup import NearMatch, Original, SlugOf, StoryIndex
 from rz_flow.errors import DeferralError, PublishingRecordError
 from rz_flow.flow_config import FlowConfig, SourceConfig
+from rz_flow.mixed_script import mixed_script_words, replace_words
 from rz_flow.models import AIDecision, Article, Decision, PriorRecord, StopSignal
 from rz_flow.scraper import fetch_articles
 from rz_flow.sources import ScraperSource, get_active_sources
@@ -136,6 +138,10 @@ class ArticleRunEntry:
     original: Original | None = None
     # Not a Repeat, but its title is similar to an original's (report-only hint)
     near_match: NearMatch | None = None
+    # Why the full text could not be read, so the AI judged the title and lead
+    body_failure: str | None = None
+    # Words of the Post that still mix alphabets
+    broken_words: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -238,6 +244,12 @@ class Pipeline:
         else:
             logger.info("events_channel_not_configured")
 
+    @property
+    def _read_full_text(self) -> bool:
+        """Which version of the Posts this Run makes: READ_FULL_TEXT, else config.yaml."""
+        override = self.settings.read_full_text
+        return self.flow_config.pipeline.read_full_text if override is None else override
+
     async def run(self, dry_run: bool = False) -> PipelineStats:
         """Execute the full pipeline and return statistics.
 
@@ -270,6 +282,7 @@ class Pipeline:
             ],
             model=self.flow_config.pipeline.gemini_model,
             min_score=self.settings.ai_min_score,
+            read_full_text=self._read_full_text,
         )
         # Before scraping, so a Publishing Article is resolved even after it has
         # dropped off its Source's listing page.
@@ -317,26 +330,33 @@ class Pipeline:
         since = datetime.now(UTC) - _REPEAT_WINDOW
         for judged in await self.storage.recent_judged_articles(since):
             stories.add(Original(article_id=judged.id, url=judged.url, title_pl=judged.title_pl))
-        for i, article in enumerate(new_articles):
-            original = stories.find_original(article)
-            if original is not None:
-                await self._record_repeat(article, original, stats, dry_run)
-                continue
+        bodies = BodyReader(
+            [s for s, _ in source_pairs],
+            timeout=self.settings.scraper_timeout,
+            enabled=self._read_full_text,
+        )
+        async with bodies:
+            for i, article in enumerate(new_articles):
+                original = stories.find_original(article)
+                if original is not None:
+                    await self._record_repeat(article, original, stats, dry_run)
+                    continue
 
-            stop_signal = await self._process_article(
-                article, stats, dry_run, stories, stories.near_match(article)
-            )
+                stop_signal = await self._process_article(
+                    article, stats, dry_run, stories, stories.near_match(article), bodies
+                )
 
-            if stop_signal is not StopSignal.CONTINUE:
-                self._stop_early(stats, stop_signal, new_articles[i + 1 :], log)
-                break
+                if stop_signal is not StopSignal.CONTINUE:
+                    self._stop_early(stats, stop_signal, new_articles[i + 1 :], log)
+                    break
 
-            is_last = i == len(new_articles) - 1
-            if not is_last:
-                # Respect Gemini free-tier rate limit (15 RPM)
-                await asyncio.sleep(self.flow_config.pipeline.inter_ai_delay_seconds)
-            if not dry_run and stats.posted > 0:
-                await asyncio.sleep(self.flow_config.pipeline.inter_post_delay_seconds)
+                is_last = i == len(new_articles) - 1
+                if not is_last:
+                    # Respect Gemini free-tier rate limit (15 RPM)
+                    await asyncio.sleep(self.flow_config.pipeline.inter_ai_delay_seconds)
+                if not dry_run and stats.posted > 0:
+                    await asyncio.sleep(self.flow_config.pipeline.inter_post_delay_seconds)
+        self._check_body_health(stats, bodies, log)
 
         _stamp_elapsed()
         log.info(
@@ -418,6 +438,26 @@ class Pipeline:
             "Ймовірно змінилась верстка сайту або він недоступний — перевірте парсер."
         )
 
+    @staticmethod
+    def _check_body_health(
+        stats: PipelineStats, bodies: BodyReader, log: structlog.stdlib.BoundLogger
+    ) -> None:
+        """Flag Sources whose Article pages could not be read at all in this Run.
+
+        Their Articles were judged on the title and lead, so nothing else shows that the
+        Posts got shorter.
+        """
+        unreadable = bodies.unreadable_sources()
+        if not unreadable:
+            return
+        log.warning("source_bodies_unreadable", sources=unreadable)
+        names = ", ".join(f"{name} ({count})" for name, count in unreadable.items())
+        stats.alerts.append(
+            f"Не вдалося прочитати повний текст жодної нової статті: {names}. "
+            "Їх оцінено за заголовком і лідом. Ймовірно, сайт блокує запити або змінилась "
+            "верстка сторінки статті."
+        )
+
     async def _check_source_windows(
         self,
         stats: PipelineStats,
@@ -494,8 +534,12 @@ class Pipeline:
         dry_run: bool,
         stories: StoryIndex,
         near_match: NearMatch | None,
+        bodies: BodyReader,
     ) -> StopSignal:
-        """Process a single article: AI evaluate → maybe publish → save.
+        """Process a single article: read its page → AI evaluate → maybe publish → save.
+
+        A page that cannot be read is not a failure of the article: the AI gets the title
+        and lead instead.
 
         Routing logic:
           - is_interesting + is_event + events_publisher configured
@@ -529,13 +573,15 @@ class Pipeline:
         # Set once the Publishing record is written: what to restore on a Deferral
         marked_publishing = False
         previous_record: PriorRecord | None = None
+        broken_words: list[str] = []
 
         log = logger.bind(article_id=article.id, category=article.category.value)
 
+        body = await bodies.read(article)
         try:
             # Stage 3a: AI evaluation
             log.info("ai_processing", title=article.title_pl)
-            ai_decision = await self.ai_filter.evaluate(article)
+            ai_decision = await self.ai_filter.evaluate(article, body_pl=body.text)
             log.info(
                 "ai_evaluated",
                 score=ai_decision.score,
@@ -553,6 +599,7 @@ class Pipeline:
             )
 
             if should_publish:
+                ai_decision, broken_words = await self._repair_mixed_words(ai_decision, log)
                 if dry_run:
                     channels = ["main", "events"] if route_to_events else ["main"]
                     log.info(
@@ -636,6 +683,8 @@ class Pipeline:
                     ai_reason=ai_decision.reason if ai_decision else None,
                     ai_ua_summary=ai_decision.ua_summary if ai_decision else None,
                     near_match=near_match,
+                    body_failure=body.failure,
+                    broken_words=broken_words,
                 )
             )
             return exc.stop_signal
@@ -658,8 +707,11 @@ class Pipeline:
                     ai_reason=ai_decision.reason if ai_decision else None,
                     ai_ua_summary=ai_decision.ua_summary if ai_decision else None,
                     near_match=near_match,
+                    body_failure=body.failure,
+                    broken_words=broken_words,
                 )
             )
+            await self._save_body(article, body, log)
             return StopSignal.PUBLISHING_BLOCKED
 
         except Exception as exc:
@@ -694,6 +746,8 @@ class Pipeline:
                 posted_to_events=posted_to_events,
                 events_error=events_error,
                 near_match=near_match,
+                body_failure=body.failure,
+                broken_words=broken_words,
             )
         )
 
@@ -709,12 +763,42 @@ class Pipeline:
                 log=log,
             )
 
+            await self._save_body(article, body, log)
+
         # Signal cap after the post is saved so the article is not retried next run
         cap = self.flow_config.pipeline.max_posts_per_run
         if decision == Decision.POSTED and stats.posted >= cap:
             return StopSignal.CAP_REACHED
 
         return StopSignal.CONTINUE
+
+    async def _repair_mixed_words(
+        self, decision: AIDecision, log: structlog.stdlib.BoundLogger
+    ) -> tuple[AIDecision, list[str]]:
+        """The decision with its mixed-alphabet words repaired, and the words that were not.
+
+        Costs one Gemini request, and only for a Post that has such words. Nothing here
+        holds the Post back: on any failure it goes out as it is and the run report names
+        the words.
+        """
+        text = f"{decision.ua_title}\n\n{decision.ua_summary}"
+        words = mixed_script_words(text)
+        if not words:
+            return decision, []
+        try:
+            fixes = await self.ai_filter.repair_words(text, words)
+        except Exception as exc:
+            log.warning("word_repair_failed", words=words, error=f"{type(exc).__name__}: {exc}")
+            return decision, words
+        left = [word for word in words if word not in fixes]
+        log.info("words_repaired", fixes=fixes, left=left)
+        repaired = decision.model_copy(
+            update={
+                "ua_title": replace_words(decision.ua_title, fixes),
+                "ua_summary": replace_words(decision.ua_summary, fixes),
+            }
+        )
+        return repaired, left
 
     async def _release_publishing(
         self,
@@ -731,6 +815,20 @@ class Pipeline:
             await self.storage.release_publishing(article.id, previous)
         except Exception as exc:
             log.error("release_publishing_failed", error=str(exc))
+
+    async def _save_body(
+        self, article: Article, body: BodyReading, log: structlog.stdlib.BoundLogger
+    ) -> None:
+        """Keep the text the AI saw, for evals and debugging; losing it harms nobody.
+
+        Not called for a Deferred Article, whose storage stays as it was before the Run.
+        """
+        if body.text is None:
+            return
+        try:
+            await self.storage.save_body(article.id, body.text)
+        except Exception as exc:
+            log.warning("save_body_failed", error_type=type(exc).__name__, error=str(exc))
 
     async def _save_decision_with_retry(
         self,

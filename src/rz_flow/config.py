@@ -1,6 +1,6 @@
 """Application configuration loaded from environment variables."""
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -66,8 +66,24 @@ class Settings(BaseSettings):
         description="Minimum Gemini score (0–10) to publish",
     )
 
+    # ── Post version ──────────────────────────────────────────────────────────
+    read_full_text: bool | None = Field(
+        default=None,
+        description=(
+            "Overrides config.yaml pipeline.read_full_text without a commit: true = Posts "
+            "sum up the whole Article, false = title and lead only. Unset or blank = "
+            "config.yaml decides."
+        ),
+    )
+
     # ── App ───────────────────────────────────────────────────────────────────
     app_env: str = Field(default="production", description="'production' or 'development'")
+
+    @field_validator("read_full_text", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, v: object) -> object:
+        # GitHub Actions passes an unset repository variable as an empty string
+        return (v.strip() or None) if isinstance(v, str) else v
 
     @property
     def is_production(self) -> bool:

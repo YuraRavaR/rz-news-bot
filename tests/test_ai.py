@@ -20,6 +20,8 @@ from google.genai import types
 from tenacity import RetryCallState
 
 from rz_flow.ai import (
+    _FULL_TEXT_SUMMARY_PROMPT,
+    MAX_SUMMARY_CHARS,
     GeminiAIFilter,
     GeminiQuotaExhaustedError,
     GeminiRateLimitError,
@@ -32,6 +34,7 @@ from rz_flow.ai import (
     _is_daily_quota_exhausted,
     _is_truncated,
     _parse_retry_after,
+    _tidy_summary,
 )
 from rz_flow.errors import DeferralError
 from rz_flow.models import (
@@ -604,6 +607,27 @@ class TestEventDates:
         assert "KONIEC" not in contents
 
     @patch("rz_flow.ai.genai.Client")
+    async def test_full_text_asks_for_a_summary_that_replaces_the_article(
+        self, mock_client_cls: MagicMock
+    ) -> None:
+        generate = AsyncMock(
+            return_value=_make_gemini_response(
+                {**VALID_AI_RESPONSE, "ua_summary": "Вступ.\n- Квиток 20 zł\n* Початок о 18:00"}
+            )
+        )
+        mock_client_cls.return_value.aio.models.generate_content = generate
+        ai = GeminiAIFilter(api_key="fake-key")
+
+        decision = await ai.evaluate(_make_article(), body_pl="Pełny tekst.")
+        await ai.evaluate(_make_article())
+
+        assert decision.ua_summary == "Вступ.\n\n• Квиток 20 zł\n• Початок о 18:00"
+        full, lead = (call.kwargs["config"] for call in generate.call_args_list)
+        assert _FULL_TEXT_SUMMARY_PROMPT in full.system_instruction
+        assert _FULL_TEXT_SUMMARY_PROMPT not in lead.system_instruction
+        assert full.max_output_tokens > lead.max_output_tokens
+
+    @patch("rz_flow.ai.genai.Client")
     async def test_without_body_the_prompt_has_no_body_section(
         self, mock_client_cls: MagicMock
     ) -> None:
@@ -880,3 +904,99 @@ class TestSdkRetries:
             await ai.evaluate(_make_article())
 
         assert sent.await_count == 1
+
+
+class TestTidySummary:
+    def test_list_is_set_off_and_bullets_are_uniform(self) -> None:
+        raw = "Вступ.\n\n\n•  Один\n\n– Два\n* **Три**"
+
+        assert _tidy_summary(raw) == "Вступ.\n\n• Один\n• Два\n• Три"
+
+    def test_bullet_without_a_space_is_a_bullet_and_an_empty_one_is_dropped(self) -> None:
+        assert _tidy_summary("Вступ.\n•Один\n• \n• Два\n•") == "Вступ.\n\n• Один\n• Два"
+
+    def test_minus_at_line_start_is_not_a_bullet(self) -> None:
+        assert _tidy_summary("Вночі:\n-5°C") == "Вночі:\n-5°C"
+
+    def test_double_escaped_line_breaks_are_real_ones(self) -> None:
+        assert _tidy_summary("Вступ.\\n• Один") == "Вступ.\n\n• Один"
+
+    def test_plain_text_and_ranges_are_left_alone(self) -> None:
+        assert _tidy_summary("Рух закрито 5–7 січня.") == "Рух закрито 5–7 січня."
+
+    def test_lines_past_the_limit_are_dropped_whole(self) -> None:
+        summary = _tidy_summary("Вступ.\n" + "\n".join("• " + "а" * 400 for _ in range(6)))
+
+        assert len(summary) <= MAX_SUMMARY_CHARS
+        assert summary.count("•") == 3
+        assert summary.endswith("а" * 400)
+
+    def test_one_endless_line_is_cut(self) -> None:
+        summary = _tidy_summary("а" * 5000)
+
+        assert len(summary) == MAX_SUMMARY_CHARS
+        assert summary.endswith("…")
+
+
+class TestMixedScript:
+    @patch("rz_flow.ai.genai.Client")
+    async def test_twin_letters_are_repaired_without_another_request(
+        self, mock_client_cls: MagicMock
+    ) -> None:
+        generate = AsyncMock(
+            return_value=_make_gemini_response(
+                {**VALID_AI_RESPONSE, "ua_title": "Театр Мaska", "ua_summary": "Концерт зi сцени."}
+            )
+        )
+        mock_client_cls.return_value.aio.models.generate_content = generate
+
+        decision = await GeminiAIFilter(api_key="fake-key").evaluate(_make_article())
+
+        assert decision.ua_title == "Театр Maska"
+        assert decision.ua_summary == "Концерт зі сцени."
+        assert generate.await_count == 1
+
+    @patch("rz_flow.ai.genai.Client")
+    async def test_repair_takes_the_form_of_the_right_alphabet(
+        self, mock_client_cls: MagicMock
+    ) -> None:
+        def fix(word: str, polish: str, ukrainian: str, name: bool) -> dict[str, object]:
+            return {
+                "word": word,
+                "polish": polish,
+                "ukrainian": ukrainian,
+                "in_polish_name": name,
+            }
+
+        generate = AsyncMock(
+            return_value=_make_gemini_response(
+                {
+                    "fixes": [
+                        fix("осiedlu", "osiedlu", "районі", True),
+                        fix("przeзначено", "przeznaczono", "призначено", False),
+                        fix("Zапис", "Zapis", "Zапис", False),  # still mixed
+                        fix("zаписано", "zapisano", "записано 15 млн", False),  # not one word
+                        fix("Вступ", "Wstęp", "Кінець", False),  # not asked for
+                    ]
+                }
+            )
+        )
+        mock_client_cls.return_value.aio.models.generate_content = generate
+
+        fixes = await GeminiAIFilter(api_key="fake-key").repair_words(
+            "Текст", ["осiedlu", "przeзначено", "Zапис", "zаписано", "Krakowською"]
+        )
+
+        assert fixes == {"осiedlu": "osiedlu", "przeзначено": "призначено"}
+
+    @patch("rz_flow.ai.genai.Client")
+    async def test_repair_makes_one_attempt(self, mock_client_cls: MagicMock) -> None:
+        generate = AsyncMock(
+            side_effect=genai_errors.ServerError(503, {"error": {"message": "busy"}})
+        )
+        mock_client_cls.return_value.aio.models.generate_content = generate
+
+        with pytest.raises(GeminiUnavailableError):
+            await GeminiAIFilter(api_key="fake-key").repair_words("Текст", ["осiedlu"])
+
+        assert generate.await_count == 1

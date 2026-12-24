@@ -38,6 +38,7 @@ from tenacity import (
 )
 
 from rz_flow.errors import DeferralError
+from rz_flow.mixed_script import fix_letters
 from rz_flow.models import (
     AIDecision,
     Article,
@@ -175,6 +176,41 @@ def _gemini_retry_wait(retry_state: RetryCallState) -> float:
 _MAX_OUTPUT_TOKENS = 1024
 
 
+# The full-text summary alone may take 1200 characters
+_MAX_FULL_TEXT_OUTPUT_TOKENS = 2048
+
+# Above the 1200 characters asked for, and far enough below Telegram's limit that a
+# Post is never cut in the middle, which would lose its link
+MAX_SUMMARY_CHARS = 1500
+
+# "•" is always a bullet; a dash or asterisk only before a space ("-5°C" is a number)
+_BULLET = re.compile(r"^\s*(?:•\s*|[*\-–—·]\s+)")
+
+
+def _tidy_summary(text: str) -> str:
+    """The AI's multi-line summary as a Post shows it: every list line starts with "• ",
+    the list is set off by one blank line, and lines past ``MAX_SUMMARY_CHARS`` are
+    dropped whole.
+    """
+    # Now and then the model escapes a line break twice or bolds a word in Markdown
+    lines = text.replace("\\n", "\n").replace("**", "").splitlines()
+    tidy: list[str] = []
+    for raw in lines:
+        line = _BULLET.sub("• ", raw).strip()
+        if line in ("", "•"):
+            continue
+        starts_list = line.startswith("• ") and tidy and not tidy[-1].lstrip().startswith("• ")
+        if starts_list:
+            line = f"\n{line}"
+        if tidy and len("\n".join([*tidy, line])) > MAX_SUMMARY_CHARS:
+            break
+        tidy.append(line)
+    summary = "\n".join(tidy)
+    if len(summary) > MAX_SUMMARY_CHARS:  # one endless line
+        summary = summary[: MAX_SUMMARY_CHARS - 1].rstrip() + "…"
+    return summary
+
+
 def _is_truncated(response: object) -> bool:
     """True when Gemini stopped at the token ceiling, leaving the JSON unfinished."""
     candidates = getattr(response, "candidates", None) or []
@@ -221,7 +257,11 @@ is_event = False для:
 НЕ ПУБЛІКУВАТИ (score 0–4, is_interesting = False):
 ❌ Кримінальні новини, ДТП, вбивства
 ❌ Некрологи та трагічні події
-❌ Рекламні матеріали та спонсорський контент
+❌ Рекламні матеріали та спонсорський контент. Позначка в тексті, часто в самому кінці
+   ("Materiał powstał we współpracy z", "Artykuł sponsorowany", "Materiał partnera",
+   "Materiał promocyjny"), означає рекламу: score 0–2, is_interesting = False, хоч би
+   яким корисним був текст. Це НЕ стосується звичайної новини про бізнес і події, у якої
+   просто є спонсори чи партнери
 ❌ Скандали та чутки
 ❌ Загальнопольська або міжнародна політика (без зв'язку з Жешовом)
 ❌ Звичайні спортивні результати матчів, навіть якщо це місцева команда
@@ -246,6 +286,36 @@ is_event = False для:
 
 Відповідай ЛИШЕ валідним JSON згідно із заданою схемою. Без пояснень поза JSON."""
 
+# Added to the system prompt when the AI gets the full text: the Post then has to stand
+# on its own, so that a reader opens the link only in rare cases (#79)
+_FULL_TEXT_SUMMARY_PROMPT = """
+
+ПОЛЕ ua_summary — ти отримуєш повний текст статті. Читач має дізнатися з поста все
+головне, НЕ відкриваючи посилання:
+  • спочатку 1–2 речення: що сталося або що буде і що це означає для мешканця
+  • далі порожній рядок і 3–8 пунктів, кожен з нового рядка, на початку "• "
+  • у пунктах лише найцікавіша й найкорисніша конкретика: дати й години, адреси, ціни
+    й суми, умови, хто може скористатися, як записатися, телефони, що і з якого дня
+    змінюється. Найважливіше першим, один факт на пункт
+  • графік, перелік дат, вулиць, зупинок або цін до 10 рядків передай ПОВНІСТЮ: саме
+    по нього читач і прийшов. Об'єднуй рядки в один пункт, лише коли значення в них
+    однакове: кожна дата й ціна має лишитися при своєму рядку. Лише коли перелік
+    довший, дай найважливіше для Жешова і напиши, що решта у статті
+  • не повторюй у пунктах вступ і не пиши порожніх порад ("варто перевірити заздалегідь")
+  • усе разом до 900 символів, з повним переліком до 1200. Якщо в статті мало фактів,
+    вистачить вступу або менше пунктів. Не розтягуй
+  • лише факти з тексту: нічого не додумуй, числа й дати передавай точно, без округлення
+  • число давай лише разом з тим, чого воно стосується в тексті: та сама величина, а для
+    відсотка те саме ціле ("30% усіх місць", а не "30% дитячих місць"). Якщо з тексту
+    неясно, чого стосується число, пропусти його
+  • назви вулиць, зупинок, закладів і організацій пиши польською, як у тексті
+    (ul. Langiewicza); назви міст українською
+  • усе інше перекладай, навіть у програмі заходів: "warsztaty ceramiczne" — це
+    "майстер-клас із кераміки", "biuro zawodów" — "офіс змагань"
+  • переказуй своїми словами, не перекладай статтю речення за реченням
+  • без HTML і Markdown, без закликів перейти за посиланням
+  • якщо is_interesting = False, вистачить одного короткого речення без пунктів"""
+
 _USER_PROMPT_TEMPLATE = """Дата запуску: {run_date}
 Категорія: {category}
 Заголовок (польською): {title}
@@ -255,9 +325,10 @@ _USER_PROMPT_TEMPLATE = """Дата запуску: {run_date}
 
 _LEAD_TEMPLATE = "Лід-абзац (польською): {summary}"
 
-# input=full in an eval Run (#55): the full text takes the lead's place when it starts
-# with the lead, as it does on both Sources; otherwise both are sent. The cap keeps a
-# long feature within the input the free tier comfortably allows (see #79)
+# In a Run with read_full_text and in an input=full eval Run the full text takes the
+# lead's place when it starts with the lead, as it does on both Sources; otherwise both
+# are sent. The cap keeps a long feature within the input the free tier comfortably
+# allows (see #79)
 _FULL_TEXT_TEMPLATE = "Повний текст (польською):\n{body}"
 MAX_BODY_CHARS = 8000
 
@@ -301,8 +372,11 @@ def _format_score(score: float) -> str:
     return str(int(score)) if score == int(score) else str(score)
 
 
-def _build_response_schema(min_score: float) -> dict[str, object]:
-    """Build the JSON Schema that Gemini will enforce for its response."""
+def _build_response_schema(min_score: float, *, full_text: bool = False) -> dict[str, object]:
+    """Build the JSON Schema that Gemini will enforce for its response.
+
+    ``full_text`` asks for the longer summary of ``_FULL_TEXT_SUMMARY_PROMPT``.
+    """
     threshold = _format_score(min_score)
     return {
         "type": "object",
@@ -335,7 +409,12 @@ def _build_response_schema(min_score: float) -> dict[str, object]:
             },
             "ua_summary": {
                 "type": "string",
-                "description": "2–3 sentence Ukrainian summary for Telegram post",
+                "description": (
+                    "Ukrainian summary that replaces reading the article: 1–2 sentences, "
+                    "a blank line, then 3–8 lines starting with '• ', one fact each"
+                    if full_text
+                    else "2–3 sentence Ukrainian summary for Telegram post"
+                ),
             },
             "reason": {
                 "type": "string",
@@ -436,6 +515,61 @@ _CALENDAR_RESPONSE_SCHEMA: dict[str, object] = {
     "required": ["entries"],
 }
 
+# ── Repairing words that mix alphabets ────────────────────────────────────────
+_REPAIR_SYSTEM_PROMPT = """\
+Ти — коректор українського Telegram-каналу міста Жешув (Польща). У тексті поста є
+зіпсовані слова: у них змішано літери різних абеток (кирилиця, латиниця, грецька).
+Для КОЖНОГО слова зі списку поверни:
+  • word — зіпсоване слово, скопійоване точно
+  • polish — це слово польською, латиницею, у відмінку сусідніх польських слів
+  • ukrainian — його український переклад, кирилицею, у роді й відмінку, яких вимагає
+    речення: "wykonано" → "виконано", "bibliotekі" → "бібліотеки"
+  • in_polish_name — True, лише якщо в тексті це частина назви, яку написано польською:
+    вулиці, району, закладу, організації, твору ("ul. Lwowськa", "Teatr Мaska").
+    False для звичайних слів речення: дієслів, іменників, прикметників
+Кожна форма — одне слово, без пояснень.
+
+Відповідай ЛИШЕ валідним JSON згідно із заданою схемою. Без пояснень поза JSON."""
+
+_REPAIR_USER_PROMPT_TEMPLATE = """Текст поста:
+{text}
+
+Зіпсовані слова: {words}"""
+
+_REPAIR_RESPONSE_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {
+        "fixes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "word": {"type": "string", "description": "The broken word, copied exactly"},
+                    "polish": {"type": "string", "description": "The word in Polish, Latin only"},
+                    "ukrainian": {
+                        "type": "string",
+                        "description": "The word in Ukrainian, Cyrillic only",
+                    },
+                    "in_polish_name": {
+                        "type": "boolean",
+                        "description": "True only when it is part of a name written in Polish",
+                    },
+                },
+                "required": ["word", "polish", "ukrainian", "in_polish_name"],
+            },
+        },
+    },
+    "required": ["fixes"],
+}
+
+_MAX_REPAIR_OUTPUT_TOKENS = 1024
+
+# One word of one alphabet, a hyphen or an apostrophe inside allowed: a "fix" can never
+# bring a number or a sentence into the Post
+_POLISH_WORD = re.compile(r"[A-Za-zĄąĆćĘęŁłŃńÓóŚśŹźŻż]+(?:[-'’][A-Za-zĄąĆćĘęŁłŃńÓóŚśŹźŻż]+)*")
+_UKRAINIAN_WORD = re.compile(r"[А-ЩЬЮЯҐЄІЇа-щьюяґєії]+(?:[-'ʼ’][А-ЩЬЮЯҐЄІЇа-щьюяґєії]+)*")
+
+
 # One short Ukrainian title per entry; a weekend lists a few dozen at most
 _MAX_CALENDAR_OUTPUT_TOKENS = 4096
 
@@ -475,6 +609,8 @@ class GeminiAIFilter:
         self._model = model
         self._system_prompt = _build_system_prompt(min_score)
         self._schema = _build_response_schema(min_score)
+        self._full_text_system_prompt = self._system_prompt + _FULL_TEXT_SUMMARY_PROMPT
+        self._full_text_schema = _build_response_schema(min_score, full_text=True)
 
     @_gemini_retry
     async def evaluate(
@@ -487,7 +623,8 @@ class GeminiAIFilter:
         """Send article to Gemini for evaluation and translation.
 
         ``body_pl``, the Article's full text, goes into the prompt in place of the lead
-        when it starts with it (after it otherwise), cut to ``MAX_BODY_CHARS``.
+        when it starts with it (after it otherwise), cut to ``MAX_BODY_CHARS``. The
+        summary is then a longer one that stands in for the Article.
         ``now`` replaces the clock as the Run date that relative dates resolve against.
 
         Raises:
@@ -505,13 +642,18 @@ class GeminiAIFilter:
         )
         raw_text = await self._generate(
             user_content,
-            system_prompt=self._system_prompt,
-            schema=self._schema,
-            max_output_tokens=_MAX_OUTPUT_TOKENS,
+            system_prompt=self._full_text_system_prompt if body_pl else self._system_prompt,
+            schema=self._full_text_schema if body_pl else self._schema,
+            max_output_tokens=_MAX_FULL_TEXT_OUTPUT_TOKENS if body_pl else _MAX_OUTPUT_TOKENS,
             subject=f"article {article.id}",
             article_id=article.id,
         )
         data = json.loads(raw_text)
+        if body_pl and isinstance(data.get("ua_summary"), str):
+            data["ua_summary"] = _tidy_summary(data["ua_summary"])
+        for field in ("ua_title", "ua_summary"):
+            if isinstance(data.get(field), str):
+                data[field] = fix_letters(data[field])
         # So a dropped Event date is logged against its Article
         with structlog.contextvars.bound_contextvars(article_id=article.id):
             return AIDecision(**data)
@@ -579,6 +721,34 @@ class GeminiAIFilter:
                     )
             verdicts.append(answer.model_copy(update={"id": entry.id, "same_as": same_as}))
         return verdicts
+
+    async def repair_words(self, text: str, words: list[str]) -> dict[str, str]:
+        """The correct form of each of ``words``, which mix alphabets in ``text``.
+
+        One request and no retry: a Post with a broken word is better than a held one. A
+        word without a usable answer is left out. Only the words change, so the facts in
+        the text cannot. Raises the same errors as ``evaluate``.
+        """
+        raw_text = await self._generate(
+            _REPAIR_USER_PROMPT_TEMPLATE.format(
+                text=text, words=json.dumps(words, ensure_ascii=False)
+            ),
+            system_prompt=_REPAIR_SYSTEM_PROMPT,
+            schema=_REPAIR_RESPONSE_SCHEMA,
+            max_output_tokens=_MAX_REPAIR_OUTPUT_TOKENS,
+            subject=f"{len(words)} words to repair",
+        )
+        fixes: dict[str, str] = {}
+        for item in json.loads(raw_text)["fixes"]:
+            word = item["word"]
+            # The model names the kind of word more reliably than it picks the alphabet
+            if item["in_polish_name"]:
+                fixed, alphabet = item["polish"], _POLISH_WORD
+            else:
+                fixed, alphabet = item["ukrainian"], _UKRAINIAN_WORD
+            if word in words and alphabet.fullmatch(fixed):
+                fixes[word] = fixed
+        return fixes
 
     async def _generate(
         self,
